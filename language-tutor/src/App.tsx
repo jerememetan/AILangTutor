@@ -4,6 +4,7 @@ import { tutors } from './data/tutors';
 import TutorPickerPage from './pages/TutorPickerPage';
 import LevelPickerPage from './pages/LevelPickerPage';
 import LessonPage from './pages/LessonPage';
+import TutorIntroductionPage from './pages/TutorIntroductionPage';
 
 function TutorRoute() {
   const { tutorId } = useParams();
@@ -23,6 +24,7 @@ export default function App() {
           <Route index element={<Navigate to="level" replace />} />
           <Route path="level" element={<LevelPickerPage />} />
           <Route path="lesson" element={<LessonPage />} />
+          <Route path="introduction" element={<TutorIntroductionPage />} />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

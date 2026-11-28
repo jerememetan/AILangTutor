@@ -17,6 +17,7 @@ const contentTypes: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.webp': 'image/webp',
   '.vrm': 'model/gltf-binary', '.svg': 'image/svg+xml',
+  '.mp3': 'audio/mpeg',
 };
 
 const server = createServer(async (request, response) => {

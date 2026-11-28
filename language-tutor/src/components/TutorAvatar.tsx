@@ -1,6 +1,7 @@
 import type { RefObject } from 'react';
 import type { Tutor } from '../data/tutors';
 import VrmAvatar from './VrmAvatar';
+import type { ModelStatus } from './VrmAvatar';
 
 type TutorAvatarProps = {
   tutor: Tutor;
@@ -10,6 +11,7 @@ type TutorAvatarProps = {
   onPreviewReady?: (id: string) => void;
   pickerRotation?: RefObject<number>;
   mouth?: RefObject<number>;
+  onModelStatus?: (status: ModelStatus) => void;
 };
 
 export default function TutorAvatar({
@@ -20,23 +22,13 @@ export default function TutorAvatar({
   onPreviewReady,
   pickerRotation,
   mouth,
+  onModelStatus,
 }: TutorAvatarProps) {
   return (
     <div
       className={`avatar-placeholder avatar-${tutor.tone} ${large ? 'avatar-large' : ''}`}
       aria-label={`${tutor.name} 3D avatar preview`}
     >
-      <div className="avatar-halo" />
-      <div className="avatar-head">
-        <div className="avatar-hair" />
-        <div className="avatar-face">
-          <span className="eye eye-left" />
-          <span className="eye eye-right" />
-          <span className="smile" />
-        </div>
-        <div className="avatar-neck" />
-        <div className="avatar-shoulders" />
-      </div>
       {(tutor.modelPath || showcase) && (
         <VrmAvatar
           src={tutor.modelPath}
@@ -46,6 +38,7 @@ export default function TutorAvatar({
           preloadSources={preloadSources}
           onPreviewReady={onPreviewReady}
           pickerRotation={pickerRotation}
+          onModelStatus={onModelStatus}
         />
       )}
     </div>

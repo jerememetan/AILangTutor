@@ -1,0 +1,15 @@
+.introduction-captions {
+  max-height: 150px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #6f7c99 #151924;
+}
+
+.introduction-captions .lesson-caption-text { line-height: 1.65; }
+.introduction-captions:focus-visible { outline: 2px solid #beccff; outline-offset: -3px; }
+.introduction-room .lesson-end { text-decoration: none; }
+
+@media (max-width: 390px) {
+  .introduction-room .lesson-control { width: 58px; }
+}

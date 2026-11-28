@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { pcmAudioType, pcmSampleRate } from './lesson-contract';
 
-type Status = 'idle' | 'loading' | 'playing' | 'blocked' | 'error';
+type Status = 'idle' | 'loading' | 'playing' | 'paused' | 'blocked' | 'error';
 
-export function useStreamingTutorAudio(path: string | undefined, sound: boolean) {
+export function useStreamingTutorAudio(path: string | undefined, sound: boolean, format: 'pcm' | 'encoded' = 'pcm') {
   const [state, setState] = useState<{ path: string; status: Status }>();
   const [attempt, setAttempt] = useState(0);
   const contextRef = useRef<AudioContext | null>(null);
-  const player = useRef<{ play: () => void; dispose: () => void } | null>(null);
+  const player = useRef<{ play: () => void; pause: () => void; dispose: () => void } | null>(null);
   const mouth = useRef(0);
 
   const stop = useCallback(() => {
@@ -91,6 +91,10 @@ export function useStreamingTutorAudio(path: string | undefined, sound: boolean)
       const buffer = context.createBuffer(1, count, pcmSampleRate);
       const channel = buffer.getChannelData(0);
       for (let index = 0; index < count; index++) channel[index] = data.getInt16(index * 2, true) / 32768;
+      queueBuffer(buffer);
+    }
+
+    function queueBuffer(buffer: AudioBuffer) {
       const source = context.createBufferSource();
       source.buffer = buffer;
       source.connect(analyser);
@@ -112,18 +116,25 @@ export function useStreamingTutorAudio(path: string | undefined, sound: boolean)
         const response = await fetch(url, {
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(35_000)]),
         });
-        if (!response.ok || !response.body || response.headers.get('content-type') !== pcmAudioType) {
+        const contentType = response.headers.get('content-type') ?? '';
+        if (!response.ok || !response.body || (format === 'pcm' ? contentType !== pcmAudioType : !contentType.startsWith('audio/'))) {
           throw new Error('Tutor voice unavailable.');
         }
-        const reader = response.body.getReader();
-        try {
-          while (!controller.signal.aborted) {
-            const { done, value } = await reader.read();
-            if (done || controller.signal.aborted) break;
-            if (value.length) queue(value);
+        if (format === 'encoded') {
+          const buffer = await context.decodeAudioData(await response.arrayBuffer());
+          if (controller.signal.aborted) return;
+          queueBuffer(buffer);
+        } else {
+          const reader = response.body.getReader();
+          try {
+            while (!controller.signal.aborted) {
+              const { done, value } = await reader.read();
+              if (done || controller.signal.aborted) break;
+              if (value.length) queue(value);
+            }
+          } finally {
+            reader.releaseLock();
           }
-        } finally {
-          reader.releaseLock();
         }
         if (controller.signal.aborted) return;
         if (!nextStart || lastByte !== undefined) throw new Error('Tutor audio was incomplete.');
@@ -143,23 +154,44 @@ export function useStreamingTutorAudio(path: string | undefined, sound: boolean)
       void streamAudio(path);
     }
     const play = () => {
+      const resuming = started && sources.size > 0;
       if (context.state === 'running') begin();
-      else void context.resume().then(begin).catch(() => {
+      else void context.resume().then(() => {
+        if (controller.signal.aborted) return;
+        if (resuming) {
+          update('playing');
+          if (!frame) animate();
+        } else begin();
+      }).catch(() => {
         if (!controller.signal.aborted) update('blocked');
       });
     };
+    const pause = () => {
+      if (!started || controller.signal.aborted || context.state !== 'running') return;
+      void context.suspend().then(() => {
+        if (controller.signal.aborted) return;
+        silence();
+        update('paused');
+      }).catch(() => {
+        if (!controller.signal.aborted) {
+          dispose();
+          update('error');
+        }
+      });
+    };
     context.addEventListener('statechange', begin);
-    player.current = { play, dispose };
+    player.current = { play, pause, dispose };
     if (context.state !== 'running') update('blocked');
     play();
     return stop;
-  }, [path, sound, attempt, stop]);
+  }, [path, sound, format, attempt, stop]);
 
   const status = !path || !sound ? 'idle' : state?.path === path ? state.status : 'loading';
   return {
     mouth, status, stop,
+    pause: () => { if (status === 'playing') player.current?.pause(); },
     play: () => {
-      if (status === 'blocked') player.current?.play();
+      if (status === 'blocked' || status === 'paused') player.current?.play();
       else setAttempt((current) => current + 1);
     },
   };

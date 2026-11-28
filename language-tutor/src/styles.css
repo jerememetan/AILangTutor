@@ -546,18 +546,30 @@ h1 {
 .vrm-avatar {
   position: absolute;
   inset: 0;
-  opacity: 0;
-  transition: opacity 0.35s;
   pointer-events: none;
   z-index: 4;
-}
-.vrm-avatar.vrm-ready {
-  opacity: 1;
 }
 .vrm-avatar canvas {
   display: block;
   width: 100%;
   height: 100%;
+  opacity: 0;
+  transition: opacity 0.35s;
+}
+.vrm-avatar.vrm-ready canvas { opacity: 1; }
+.avatar-load-state {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  color: #fff8ee;
+  font-size: 14px;
+  text-align: center;
+  text-shadow: 0 1px 4px #111;
+}
+@media (prefers-reduced-motion: reduce) {
+  .vrm-avatar canvas { transition: none; }
 }
 .avatar-large .vrm-avatar {
   inset: 4px 0 0;

@@ -55,6 +55,14 @@
 .showcase-previous { left: clamp(14px, 5vw, 88px); }
 .showcase-next { right: clamp(14px, 5vw, 88px); }
 .showcase-select { position: relative; padding: 10px 20px; }
+.showcase-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.showcase-introduction { background: #12151e99; }
+.showcase-actions a:focus-visible { outline: 2px solid #fff8ee; outline-offset: 4px; }
+
+@media (min-width: 601px) and (max-width: 1050px) {
+  .showcase-footer h1 { font-size: clamp(27px, 3.8vw, 40px); }
+  .showcase-actions { justify-content: flex-end; }
+}
 
 .showcase-footer {
   width: 100%;

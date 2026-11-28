@@ -41,7 +41,7 @@
 }
 
 .showcase-model { position: absolute; inset: 0; }
-.showcase-model > .avatar-placeholder {
+.showcase-model > .avatar-placeholder:not(.avatar-large) {
   inset: 0;
   width: 100%;
   height: 100%;

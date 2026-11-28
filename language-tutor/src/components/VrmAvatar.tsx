@@ -1,13 +1,12 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import * as THREE from 'three';
-import { VRMUtils } from '@pixiv/three-vrm';
 import type { VRM } from '@pixiv/three-vrm';
 
 import { avatarMotionSettings } from '../data/avatarMotionSettings';
-import createPreviewFigure from './createPreviewFigure';
 import createVrmModelCache, { type LoadedVrm } from './vrmModelCache';
 
 const noPreloads: string[] = [];
+export type ModelStatus = 'loading' | 'ready' | 'unavailable';
 
 type VrmAvatarProps = {
   src?: string;
@@ -17,6 +16,7 @@ type VrmAvatarProps = {
   pickerRotation?: RefObject<number>;
   framing?: 'call';
   mouth?: RefObject<number>;
+  onModelStatus?: (status: ModelStatus) => void;
 };
 
 /** Loads a local VRM and renders an animated tutor into its host element. */
@@ -28,6 +28,7 @@ export default function VrmAvatar({
   pickerRotation,
   framing,
   mouth,
+  onModelStatus,
 }: VrmAvatarProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewer = useRef<{
@@ -38,7 +39,6 @@ export default function VrmAvatar({
     resize: () => void;
     model?: LoadedVrm;
     source?: string;
-    fallback?: THREE.Group;
   } | null>(null);
   const inPicker = Boolean(previewId);
   const [loaded, setLoaded] = useState(false);
@@ -46,7 +46,12 @@ export default function VrmAvatar({
 
   useEffect(() => {
     const host = hostRef.current;
-    if (!host || window.location.protocol === 'file:') return;
+    if (!host) return;
+    if (window.location.protocol === 'file:') {
+      setUnavailable(true);
+      onModelStatus?.('unavailable');
+      return;
+    }
     let frameId = 0;
 
     const scene = new THREE.Scene();
@@ -58,6 +63,7 @@ export default function VrmAvatar({
       renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
     } catch {
       setUnavailable(true);
+      onModelStatus?.('unavailable');
       return;
     }
     const subject = new THREE.Group();
@@ -157,7 +163,6 @@ export default function VrmAvatar({
     return () => {
       window.cancelAnimationFrame(frameId);
       observer.disconnect();
-      if (viewer.current?.fallback) VRMUtils.deepDispose(viewer.current.fallback);
       viewer.current = null;
       subject.clear();
       state.cache.retain([]);
@@ -166,7 +171,7 @@ export default function VrmAvatar({
       renderer.forceContextLoss();
       renderer.domElement.remove();
     };
-  }, [inPicker, pickerRotation, framing, mouth]);
+  }, [inPicker, pickerRotation, framing, mouth, onModelStatus]);
 
   useEffect(() => {
     const state = viewer.current;
@@ -184,8 +189,6 @@ export default function VrmAvatar({
       if (cancelled) return;
 
       subject.clear();
-      if (state.fallback) VRMUtils.deepDispose(state.fallback);
-      state.fallback = model || !previewId ? undefined : createPreviewFigure(previewId);
       state.model = model;
       state.source = model ? src : undefined;
       if (model) {
@@ -193,13 +196,14 @@ export default function VrmAvatar({
         if (inPicker) model.updateMotion(0, 0, 0);
         if (framing === 'call') state.resize();
       }
-      if (state.fallback) subject.add(state.fallback);
       if (previewId) {
         if (pickerRotation) pickerRotation.current = 0;
         subject.rotation.y = THREE.MathUtils.degToRad(avatarMotionSettings.stageTurn.pickerAngleDegrees);
-        state.draw();
       }
-      setLoaded(Boolean(model || state.fallback));
+      state.draw();
+      setLoaded(Boolean(model));
+      setUnavailable(!model);
+      onModelStatus?.(model ? 'ready' : 'unavailable');
       if (previewId) onPreviewReady?.(previewId);
 
       cache.retain([src, ...preloadSources]);
@@ -220,13 +224,17 @@ export default function VrmAvatar({
       cancelled = true;
       warmupTimers.forEach((timer) => window.clearTimeout(timer));
     };
-  }, [src, previewId, preloadSources, onPreviewReady, inPicker, pickerRotation, framing]);
+  }, [src, previewId, preloadSources, onPreviewReady, inPicker, pickerRotation, framing, onModelStatus]);
 
   return (
     <div
       ref={hostRef}
       className={`vrm-avatar ${loaded ? 'vrm-ready' : ''} ${unavailable ? 'vrm-unavailable' : ''}`}
       aria-label="Animated 3D tutor"
-    />
+    >
+      {!loaded && <span className="avatar-load-state" role="status">
+        {unavailable ? '3D tutor unavailable. Please reload to try again.' : 'Loading 3D tutor…'}
+      </span>}
+    </div>
   );
 }

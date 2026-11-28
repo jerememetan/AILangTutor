@@ -5,6 +5,7 @@ import PickerRotationControl from '../components/PickerRotationControl';
 import TutorAvatar from '../components/TutorAvatar';
 import { tutorBackdrops } from '../data/tutorBackdrops';
 import { tutors } from '../data/tutors';
+import { koreanTutorId } from '../lesson/lesson-contract';
 import '../components/TutorStage.css';
 import './TutorSelectButton.css';
 import './TutorPickerPage.css';
@@ -138,9 +139,16 @@ export default function TutorPickerPage() {
         <h1 aria-live="polite" aria-atomic="true">
           {visibleTutor.name} <span>— {visibleTutor.language}</span>
         </h1>
-        <Link className="showcase-select tutor-picker-glow" to={`/tutors/${visibleTutor.id}/level`}>
-          Choose tutor
-        </Link>
+        <div className="showcase-actions">
+          {visibleTutor.id === koreanTutorId && (
+            <Link className="showcase-select showcase-introduction tutor-picker-glow" to={`/tutors/${visibleTutor.id}/introduction`}>
+              Self introduction
+            </Link>
+          )}
+          <Link className="showcase-select tutor-picker-glow" to={`/tutors/${visibleTutor.id}/level`}>
+            Choose tutor
+          </Link>
+        </div>
       </div>
     </main>
   );
