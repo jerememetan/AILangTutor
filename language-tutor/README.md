@@ -44,6 +44,17 @@ Verba asks the model to generate and validate a speaking agenda at the start of 
 
 The server caches accepted turns so a retry leaves progress consistent. The in-memory session lasts for one run and refresh starts a new lesson.
 
+## Jiwon’s prompts and tools
+
+| To change | Start here |
+| --- | --- |
+| Lesson planning, coaching, challenge instructions, or how room state is shown to the model | [Agent prompts](server/lesson/agent/prompts.ts) |
+| Which tools Inworld receives during planning, coaching, or the challenge | [Tool registry](server/lesson/agent/tools.ts) |
+| What opening, writing on, reading, or closing the whiteboard does | [Whiteboard tools](server/lesson/agent/whiteboardTools.ts) |
+| How the app executes tool calls and returns results before the final reply | [Agent turn runner](server/lesson/agent/runTurn.ts) |
+
+Start at [the Inworld provider](server/lesson/inworldRealtime.ts) to trace a recorded turn. It transcribes the audio, selects the coaching prompt and tools, and runs the turn. The whiteboard tools return the updated state to Jiwon, and the [lesson handler](server/lesson/handler.ts) saves it once the turn succeeds.
+
 ## Judge walkthrough
 
 1. Open **Comfortable speaking** to see its four goals, then go back and start **New to it** to see the simpler two-goal agenda.
