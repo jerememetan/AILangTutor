@@ -410,6 +410,54 @@ test('retries unexpected script as Korean and only assesses usable transcripts',
   }
 });
 
+test('HTTPS speech mode sends WAV, keeps English, and retries unexpected script as Korean', async () => {
+  const controller = new AbortController();
+  const audio = new Uint8Array(minPcmBytes).fill(42);
+  const languages: (string | undefined)[] = [];
+  const expected = [clips.help, clips.greeting];
+  const transcripts = [clips.help, '你好', clips.greeting];
+  let graded = 0;
+  const provider = createRealtimeProvider(
+    { INWORLD_API_KEY: 'fake', INWORLD_TRANSCRIPTION_TRANSPORT: 'https' },
+    () => new FakeInworldSocket((socket, event) => {
+      assert.ok(!event.type.startsWith('input_audio_buffer.'));
+      if (event.type === 'session.update') socket.emit({ type: 'session.updated' });
+      if (event.type === 'response.create') sendToolResult(socket, event, demonstrated(expected[graded++]));
+    }) as unknown as WebSocket,
+    async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      assert.equal(new Headers(init?.headers).get('authorization'), 'Basic fake');
+      assert.equal(body.transcribeConfig.sampleRateHertz, pcmSampleRate);
+      languages.push(body.transcribeConfig.language);
+      const wav = Buffer.from(body.audioData.content, 'base64');
+      assert.equal(wav.toString('ascii', 0, 4), 'RIFF');
+      assert.equal(wav.toString('ascii', 8, 12), 'WAVE');
+      assert.equal(wav.readUInt32LE(24), pcmSampleRate);
+      assert.equal(wav.readUInt16LE(22), 1);
+      assert.equal(wav.readUInt16LE(34), 16);
+      assert.equal(wav.readUInt32LE(40), audio.byteLength);
+      assert.deepEqual(wav.subarray(44), Buffer.from(audio));
+      return Response.json({ transcription: { transcript: transcripts.shift() } });
+    },
+  );
+  assert.ok(provider);
+  const { goals: [goal] } = readLessonPlan(JSON.stringify(modelAgenda('beginner')), 'beginner');
+  try {
+    const room = provider.room(controller.signal);
+    for (const transcript of expected) {
+      const turn = await room.evaluate(audio, {
+        goal, level: 'beginner', previousReply: { english: '', korean: null, prompt: 'Try a greeting.' },
+        discussing: false, recentDialogue: [],
+      });
+      assert.equal(turn.transcript, transcript);
+    }
+    assert.deepEqual(languages, [undefined, undefined, 'ko-KR']);
+    assert.equal(graded, 2);
+  } finally {
+    controller.abort();
+  }
+});
+
 test('the challenge keeps missed prompts active and reports a skipped skill accurately', async () => {
   let planned = 0;
   let assessments = 0;

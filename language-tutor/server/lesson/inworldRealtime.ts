@@ -247,6 +247,7 @@ async function requestStructured<T>(
 export function createRealtimeProvider(env: NodeJS.ProcessEnv, connect = connectSocket, fetcher = fetch): RealtimeProvider | null {
   const apiKey = env.INWORLD_API_KEY;
   if (!apiKey) return null;
+  const useHttpTranscription = env.INWORLD_TRANSCRIPTION_TRANSPORT === 'https';
   const model = env.INWORLD_LESSON_MODEL || 'openai/gpt-6-luna';
   let useTools = true;
   const session = {
@@ -261,7 +262,61 @@ export function createRealtimeProvider(env: NodeJS.ProcessEnv, connect = connect
     providerData: { auto_tool_response: false },
   };
 
+  function encodeWav(audio: Uint8Array) {
+    const header = Buffer.alloc(44);
+    header.write('RIFF', 0);
+    header.writeUInt32LE(36 + audio.byteLength, 4);
+    header.write('WAVEfmt ', 8);
+    header.writeUInt32LE(16, 16);
+    header.writeUInt16LE(1, 20); // PCM
+    header.writeUInt16LE(1, 22); // mono
+    header.writeUInt32LE(pcmSampleRate, 24);
+    header.writeUInt32LE(pcmSampleRate * 2, 28);
+    header.writeUInt16LE(2, 32);
+    header.writeUInt16LE(16, 34);
+    header.write('data', 36);
+    header.writeUInt32LE(audio.byteLength, 40);
+    return Buffer.concat([header, audio]).toString('base64');
+  }
+
+  async function transcribeHttps(audio: string, signal: AbortSignal, language?: string) {
+    try {
+      const response = await fetcher('https://api.inworld.ai/stt/v1/transcribe', {
+        method: 'POST',
+        headers: { Authorization: `Basic ${apiKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          transcribeConfig: { modelId: sttModel, audioEncoding: 'LINEAR16', sampleRateHertz: pcmSampleRate,
+            numberOfChannels: 1, ...(language && { language }) },
+          audioData: { content: audio },
+        }),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
+      });
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new InworldRealtimeError('speech transcription', `HTTPS endpoint returned ${response.status}`);
+      }
+      const transcript = (await response.json())?.transcription?.transcript;
+      return typeof transcript === 'string' ? transcript.trim().slice(0, 1500) : '';
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error instanceof InworldRealtimeError) throw error;
+      throw new InworldRealtimeError('speech transcription', 'HTTPS endpoint could not transcribe the recording');
+    }
+  }
+
   async function transcribeLearner(socket: WebSocket, signal: AbortSignal, audio: Uint8Array) {
+    if (useHttpTranscription) {
+      const wav = encodeWav(audio);
+      const automatic = await transcribeHttps(wav, signal);
+      if (!hanOrKana.test(automatic)) return automatic;
+      try {
+        const korean = await transcribeHttps(wav, signal, 'ko-KR');
+        if (hangul.test(korean) && !hanOrKana.test(korean)) return korean;
+      } catch {
+        signal.throwIfAborted();
+      }
+      return '';
+    }
     const transcript = await transcribe(socket, signal, audio);
     // Keep auto-detection for bilingual conversation, but recheck unexpected script before grading.
     if (!hanOrKana.test(transcript)) return transcript;
