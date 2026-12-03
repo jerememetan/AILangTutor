@@ -1,3 +1,5 @@
+import type { RoomState } from './room-state';
+
 export const koreanTutorId = 'vita';
 export const levelIds = ['beginner', 'basic', 'comfortable'] as const;
 export type LevelId = (typeof levelIds)[number];
@@ -25,6 +27,7 @@ export type SessionView = Recap & {
   agenda: LessonAgenda;
   activeGoal: GoalId | null;
   discussing?: boolean;
+  roomState: RoomState;
   reply: TutorReply;
   audioPath: string;
   messages: ChatMessage[];

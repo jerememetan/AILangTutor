@@ -183,7 +183,7 @@ type ClientEvent = {
     tools?: { name: string }[];
     max_output_tokens: number;
   };
-  item?: { type: string; call_id?: string; role?: string; content?: { type: string; text: string }[] };
+  item?: { type: string; call_id?: string; output?: string; role?: string; content?: { type: string; text: string }[] };
   audio?: string;
 };
 
@@ -227,6 +227,141 @@ function sendToolResult(socket: FakeInworldSocket, request: ClientEvent, result:
 }
 
 const pcmClip = new Blob([new Uint8Array(minPcmBytes)], { type: pcmAudioType });
+
+function closeBoardRequest(session: TestSession, cookie = session.cookie) {
+  return new Request(`${base}/${session.sessionId}/whiteboard/close`, {
+    method: 'POST', headers: { Cookie: cookie },
+  });
+}
+
+test('Inworld gets results for distinct room tools and the latest state after the learner closes the board', async () => {
+  const results = new Map<string, { ok: boolean; roomState: SessionView['roomState'] }>();
+  const notes = { text: clips.greeting, translation: 'Hello (polite)', example: '' };
+  const written = { whiteboard: { open: true, notes } };
+  const closed = { whiteboard: { open: false, notes } };
+  const help = {
+    verdict: 'side-question', evidence: null, english: 'Here is a polite greeting.', korean: null, gaveExample: false,
+  };
+  let transcript = '';
+  let roomRequests = 0;
+  type Call = { name: string; id: string; args: object };
+  let batch: Call[] = [];
+  let expectedBefore: SessionView['roomState'] | undefined;
+  let expectedAfter: SessionView['roomState'] | undefined;
+  const provider = createRealtimeProvider({ INWORLD_API_KEY: 'fake' }, () =>
+    new FakeInworldSocket((socket, message) => {
+      if (message.type === 'session.update') socket.emit({ type: 'session.updated' });
+      if (message.type === 'input_audio_buffer.commit') sendTranscript(socket, transcript);
+      if (message.item?.type === 'function_call_output' && message.item.call_id && message.item.output) {
+        results.set(message.item.call_id, JSON.parse(message.item.output));
+      }
+      if (message.type !== 'response.create' || !message.response) return;
+      if (message.response.tools?.[0].name === 'plan_speaking_lesson') {
+        sendToolResult(socket, message, modelAgenda('beginner'));
+        return;
+      }
+      if (!batch.length) {
+        if (expectedAfter) assert.ok(message.response.instructions.includes(JSON.stringify(expectedAfter)));
+        expectedAfter = undefined;
+        sendToolResult(socket, message, transcript === clips.greeting ? demonstrated(clips.greeting) : help);
+        return;
+      }
+      roomRequests++;
+      assert.deepEqual(message.response.tools?.map(({ name }) => name), [
+        'assess_speaking_goal', 'get_room_state', 'show_whiteboard', 'write_whiteboard', 'hide_whiteboard',
+      ]);
+      if (expectedBefore) assert.ok(message.response.instructions.includes(JSON.stringify(expectedBefore)));
+      const response = { id: randomUUID(), metadata: message.response.metadata };
+      socket.emit({ type: 'response.created', response });
+      // Arguments can finish out of order. Replay by the provider's output index.
+      batch.map((call, output_index) => ({ call, output_index })).reverse().forEach(({ call, output_index }) =>
+        socket.emit({
+          type: 'response.function_call_arguments.done', response_id: response.id, output_index,
+          name: call.name, call_id: call.id, arguments: JSON.stringify(call.args),
+        }));
+      batch = [];
+      socket.emit({ type: 'response.done', response: { ...response, status: 'completed' } });
+    }) as unknown as WebSocket);
+  const handler = createLessonHandler(provider, fixtureVoice);
+  const session = await enter(handler);
+  const firstId = randomUUID();
+  assert.deepEqual(session.view.roomState.whiteboard, { open: false, notes: null });
+
+  async function say(text: string, id = randomUUID()) {
+    transcript = text;
+    const response = await handler(turn(session, 'goal-1', text, id, pcmClip));
+    assert.equal(response.status, 200);
+    return await response.json() as SessionView;
+  }
+
+  batch = [
+    { name: 'show_whiteboard', id: 'open', args: {} },
+    { name: 'write_whiteboard', id: 'write', args: { ...notes, example: null, modelsActiveGoal: false } },
+  ];
+  expectedAfter = written;
+  const write = await say('Open the board and write a polite Korean greeting with its meaning.', firstId);
+  assert.deepEqual(write.roomState, written);
+  assert.deepEqual(results.get('open'), { ok: true, roomState: { whiteboard: { open: true, notes: null } } });
+  assert.deepEqual(results.get('write'), { ok: true, roomState: written });
+  assert.equal(write.completed.length, 0);
+
+  assert.equal((await handler(closeBoardRequest(session, ''))).status, 404);
+  const manualClose = await (await handler(closeBoardRequest(session))).json() as SessionView;
+  assert.deepEqual(manualClose.roomState, closed);
+  assert.equal(manualClose.audioPath, write.audioPath);
+  assert.deepEqual((await say('Retry the same recording', firstId)).roomState, closed);
+
+  batch = [{ name: 'get_room_state', id: 'peek', args: {} }];
+  expectedBefore = closed;
+  expectedAfter = closed;
+  await say('Is the whiteboard still open?');
+  assert.deepEqual(results.get('peek'), { ok: true, roomState: closed });
+
+  batch = [{ name: 'show_whiteboard', id: 'reopen', args: {} }];
+  expectedBefore = closed;
+  expectedAfter = written;
+  assert.deepEqual((await say('Reopen the whiteboard.')).roomState, written);
+  assert.deepEqual(results.get('reopen'), { ok: true, roomState: written });
+  assert.equal(roomRequests, 3);
+
+  const recall = await say(clips.greeting);
+  assert.match(recall.reply.english, /try it once more from memory/);
+  assert.equal(recall.completed.length, 0);
+  assert.deepEqual(recall.roomState, closed);
+  assert.equal((await say(clips.greeting)).activeGoal, 'goal-2');
+});
+
+test('failed turns discard board edits and a learner close cannot race a speaking turn', async () => {
+  let failTurn!: () => void;
+  let toolsRan!: () => void;
+  const started = new Promise<void>((resolve) => { toolsRan = resolve; });
+  const fail = new Promise<void>((resolve) => { failTurn = resolve; });
+  let attempts = 0;
+  const handler = createLessonHandler(fixtureProvider(() => ({
+    async evaluate(_audio, _context, roomTurn) {
+      assert.ok(roomTurn);
+      assert.deepEqual(roomTurn.snapshot().whiteboard, { open: false, notes: null });
+      if (++attempts === 1) {
+        assert.equal(roomTurn.execute('show_whiteboard', '{}').ok, true);
+        toolsRan();
+        await fail;
+        throw new Error('Provider stopped before returning its reply.');
+      }
+      return { transcript: 'Open the board.', result: { verdict: 'discussion', evidence: null, english: 'Try again.', korean: null, gaveExample: false } };
+    },
+  })), fixtureVoice);
+  const session = await enter(handler);
+  const id = randomUUID();
+  const first = handler(turn(session, 'goal-1', 'Open the board.', id));
+  await started;
+  const concurrentClose = await handler(closeBoardRequest(session));
+  failTurn();
+  assert.equal(concurrentClose.status, 409);
+  assert.equal((await first).status, 502);
+  const retry = await handler(turn(session, 'goal-1', 'Open the board.', id));
+  assert.equal(retry.status, 200);
+  assert.deepEqual((await retry.json() as SessionView).roomState, session.view.roomState);
+});
 
 test('plans and assesses via validated text when the Inworld account restricts tools', async () => {
   let connections = 0;
@@ -300,6 +435,7 @@ test('the same Inworld room plans a lesson and a challenge and assesses the late
       if (event.type === 'input_audio_buffer.commit') sendTranscript(socket, '안녕하십니까');
       if (event.type !== 'response.create') return;
       const name = event.response?.tools?.[0].name ?? '';
+      assert.deepEqual(event.response?.tools?.map((tool) => tool.name), [name]);
       calls.push(name);
       if (name === 'plan_speaking_lesson') sendToolResult(socket, event, modelAgenda('beginner'));
       if (name === 'plan_speaking_challenge') {
