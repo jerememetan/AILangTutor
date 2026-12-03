@@ -3,6 +3,7 @@ import { Link, useOutletContext, useSearchParams } from 'react-router';
 import { ArrowLeft, Captions, Check, CircleHelp, Mic, MicOff, PhoneOff, Play, Volume2, VolumeX } from 'lucide-react';
 import ChatHistoryPanel from '../components/ChatHistoryPanel';
 import TutorAvatar from '../components/TutorAvatar';
+import WhiteboardNotes from '../components/WhiteboardNotes';
 import { getLevel } from '../data/levels';
 import type { Tutor } from '../data/tutors';
 import { koreanTutorId } from '../lesson/lesson-contract';
@@ -41,6 +42,7 @@ function LessonRoom({ tutor, level, back }: { tutor: Tutor; level: LevelId; back
   const [lessonAudioBeforeChallenge, setLessonAudioBeforeChallenge] = useState<string>();
   const { view, recap, pending } = session;
   const challenge = session.challengeVisible && session.challenge?.status !== 'ended' ? session.challenge : null;
+  const whiteboard = !challenge && !recap ? view?.roomState?.whiteboard : null;
   const activeChallenge = challenge?.status === 'active' ? challenge : null;
   const agenda = view?.agenda;
   const lessonMedia = recap || (session.challenge && view?.audioPath === lessonAudioBeforeChallenge) ? undefined : view;
@@ -62,6 +64,7 @@ function LessonRoom({ tutor, level, back }: { tutor: Tutor; level: LevelId; back
   const textFallback = !captions && (!sound || tutorAudio.status === 'blocked' || tutorAudio.status === 'error');
   const retryLabel = session.failedAction === 'challenge-start' ? 'Retry challenge setup'
     : session.failedAction === 'challenge-end' ? 'Retry closing challenge'
+    : session.failedAction === 'whiteboard-close' ? 'Retry closing whiteboard'
     : session.failedAction ? 'Retry turn' : 'Retry lesson setup';
   const state = recap ? 'Lesson ended'
     : session.roomExpired ? 'Lesson unavailable'
@@ -104,6 +107,10 @@ function LessonRoom({ tutor, level, back }: { tutor: Tutor; level: LevelId; back
             <p className="lesson-name">{tutor.name}</p>
             <div className="lesson-media-state" role="status">{state}</div>
           </div>
+          {whiteboard?.open && (
+            <WhiteboardNotes notes={whiteboard.notes} onClose={session.closeWhiteboard}
+              disabled={pending || capturing || Boolean(session.failedAction) || session.roomExpired} />
+          )}
           {captions && reply && !recap && (
             <div className="lesson-captions" aria-label="Tutor captions">
               <TutorCaption reply={reply} />

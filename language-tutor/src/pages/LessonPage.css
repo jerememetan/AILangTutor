@@ -82,6 +82,36 @@
     #252c40;
 }
 
+.lesson-board-notes {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 16px;
+  color: #e9eee9;
+  background: #202b29;
+  border-top: 1px solid #42574b;
+  overflow-wrap: anywhere;
+}
+
+.lesson-board-notes div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; min-width: 0; }
+.lesson-board-label { margin: 0; width: 100%; font-size: .78rem; color: #afd0ba; }
+.lesson-board-notes strong { font-size: 1.15rem; }
+.lesson-board-notes span { font-size: .9rem; }
+.lesson-board-notes button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  border: 1px solid #6b8575;
+  border-radius: 7px;
+  min-width: 36px;
+  min-height: 36px;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+.lesson-board-notes button:disabled { opacity: .55; cursor: default; }
+
 .lesson-avatar, .lesson-avatar > .avatar-placeholder {
   position: absolute;
   inset: 0;
