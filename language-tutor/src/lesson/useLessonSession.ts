@@ -12,11 +12,13 @@ type PendingTurn = { id: string; goal: GoalId | null } & (
 );
 type LessonAction =
   | { type: 'lesson-turn'; turn: PendingTurn }
+  | { type: 'whiteboard'; open: boolean }
   | { type: 'challenge-start' }
   | { type: 'challenge-end' }
   | { type: 'challenge-turn'; id: string; turn: ChallengeTurn; audio?: Blob };
 
 function actionRequest(action: LessonAction): { path: string; body?: FormData } {
+  if (action.type === 'whiteboard') return { path: action.open ? 'whiteboard/open' : 'whiteboard/close' };
   if (action.type === 'challenge-start') return { path: 'challenge/start' };
   if (action.type === 'challenge-end') return { path: 'challenge/end' };
 
@@ -129,11 +131,11 @@ export function useLessonSession(level: LevelId) {
       const response = await fetch(`${endpoint}/${id.current}/${path}`, {
         method: 'POST', body, signal: AbortSignal.any([controller.signal, timeout]),
       });
-      if (action.type === 'lesson-turn') {
+      if (action.type === 'lesson-turn' || action.type === 'whiteboard') {
         const next = await readJson<SessionView>(response);
         if (!controller.signal.aborted && !ended.current) {
           setView(next);
-          updateMessages(next, action.turn.kind === 'hint');
+          if (action.type === 'lesson-turn') updateMessages(next, action.turn.kind === 'hint');
         }
       } else {
         const next = await readJson<ChallengeView>(response);
@@ -193,6 +195,12 @@ export function useLessonSession(level: LevelId) {
   function lessonControl(kind: 'hint' | 'resume') {
     if (view?.activeGoal && !challengeVisible && !retryAction.current && !roomExpired) {
       void send({ type: 'lesson-turn', turn: { id: crypto.randomUUID(), goal: view.activeGoal, kind } });
+    }
+  }
+
+  function setWhiteboardOpen(open: boolean) {
+    if (view?.roomState && view.roomState.whiteboard.open !== open && !challengeVisible && !retryAction.current && !roomExpired) {
+      void send({ type: 'whiteboard', open });
     }
   }
 
@@ -262,7 +270,7 @@ export function useLessonSession(level: LevelId) {
 
   return {
     view, recap, messages: history.messages, pending, error, failedAction, submit, end, challenge, challengeVisible,
-    startChallenge, endChallenge, skipChallengeTurn, resumeLesson: () => lessonControl('resume'),
+    startChallenge, endChallenge, skipChallengeTurn, setWhiteboardOpen, resumeLesson: () => lessonControl('resume'),
     recordAgain, canRecordAgain, roomExpired, restartLesson,
     showChallengeResults: () => { if (challenge?.status === 'complete') setChallengeVisible(true); },
     backToLessonRecap: () => setChallengeVisible(false),

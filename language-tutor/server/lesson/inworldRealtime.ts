@@ -1,42 +1,24 @@
 import { randomUUID } from 'node:crypto';
 import { pcmSampleRate } from '../../src/lesson/lesson-contract.ts';
-import type { ChatMessage, LevelId, TutorReply } from '../../src/lesson/lesson-contract.ts';
-import { assessmentInstructions, assessmentSchema, readAssessment } from './assessment.ts';
+import type { LevelId } from '../../src/lesson/lesson-contract.ts';
 import {
-  challengeAssessmentInstructions, challengeAssessmentSchema, challengeScenarioInstructions,
-  challengeScenarioSchema, readChallengeAssessment, readChallengeScenario,
-} from './challenge.ts';
+  challengeScenarioInstructions, challengeTurnInstructions, coachingInstructions, lessonPlanRequest, planInstructions,
+  whiteboardWriteInstructions,
+} from './agent/prompts.ts';
+import type { CoachingContext } from './agent/prompts.ts';
+import { runAgentTurn } from './agent/runTurn.ts';
+import { agentTools } from './agent/tools.ts';
+import { confirmsWhiteboardWrite, handleWhiteboardCommand, requestsWhiteboardNotes, whiteboardTool } from './agent/whiteboardTools.ts';
+import type { RoomTurn } from './agent/whiteboardTools.ts';
+import { readAssessment } from './assessment.ts';
+import { readChallengeAssessment, readChallengeScenario } from './challenge.ts';
 import type { ChallengeAssessment, ChallengeContext, ChallengeGoals, ChallengeScenario } from './challenge.ts';
-import { planInstructions, planSchema, readLessonPlan } from './lessonPlan.ts';
-import type { LessonGoal, LessonPlan } from './lessonPlan.ts';
+import { exchange, InworldRealtimeError, send, ToolCallingRestrictedError } from './inworld/socket.ts';
+import { readLessonPlan } from './lessonPlan.ts';
+import type { LessonPlan } from './lessonPlan.ts';
 import type { Assessment } from './session.ts';
 
-type TurnContext = {
-  goal: LessonGoal | null;
-  level: LevelId;
-  previousReply: TutorReply;
-  priorHelp?: string;
-  discussing: boolean;
-  recentDialogue: ChatMessage[];
-};
-type RealtimeErrorDetails = { type?: string; code?: string | number; param?: string; message?: string };
-type RealtimeEvent = {
-  type: string;
-  item_id?: string;
-  transcript?: string;
-  response_id?: string;
-  response?: {
-    id: string;
-    status: string;
-    metadata?: Record<string, string>;
-    status_details?: { reason?: string; error?: RealtimeErrorDetails };
-  };
-  error?: RealtimeErrorDetails;
-  name?: string;
-  arguments?: string;
-  call_id?: string;
-  text?: string;
-};
+export { InworldRealtimeError } from './inworld/socket.ts';
 
 type ConnectSocket = (url: string, headers: Record<string, string>) => WebSocket;
 const connectSocket: ConnectSocket = (url, headers) => {
@@ -50,36 +32,14 @@ const sttModel = 'inworld/inworld-stt-1';
 const vocabulary = ['안녕하세요', '한글'];
 const hangul = /\p{Script=Hangul}/u;
 const hanOrKana = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
-const assessmentTool = {
-  type: 'function',
-  name: 'assess_speaking_goal',
-  description: 'Submit your assessment and coaching for the latest learner turn. Call this exactly once.',
-  parameters: assessmentSchema,
-};
-const planTool = {
-  type: 'function',
-  name: 'plan_speaking_lesson',
-  description: 'Provide a level-appropriate speaking agenda for this lesson. Call this exactly once.',
-  parameters: planSchema,
-};
-const challengePlanTool = {
-  type: 'function',
-  name: 'plan_speaking_challenge',
-  description: 'Provide the opening and two ordered cues for the orientation roleplay.',
-  parameters: challengeScenarioSchema,
-};
-const challengeAssessmentTool = {
-  type: 'function',
-  name: 'assess_challenge_turn',
-  description: 'Assess the latest roleplay attempt and quote the learner when demonstrated.',
-  parameters: challengeAssessmentSchema,
-};
-type FunctionTool = { type: string; name: string; description: string; parameters: object };
 const audioChunkBytes = pcmSampleRate * 2 / 10;
+const writeNotesInstruction = '\nThe learner is asking for visible notes now. Call write_whiteboard with useful Markdown for their request before submitting the spoken reply.';
+const writeNotesTool = whiteboardTool('write_whiteboard');
+const writeNotesStage = { finalTool: writeNotesTool, actions: [], maxTokens: agentTools.coaching.maxTokens };
 
 export type RealtimeRoom = {
   plan(level: LevelId): Promise<LessonPlan>;
-  evaluate(audio: Uint8Array, context: TurnContext): Promise<{ transcript: string; result: Assessment | null }>;
+  evaluate(audio: Uint8Array, context: CoachingContext, roomTurn?: RoomTurn): Promise<{ transcript: string; result: Assessment | null }>;
   planChallenge(level: LevelId, goals: ChallengeGoals): Promise<ChallengeScenario>;
   assessChallenge(audio: Uint8Array, context: ChallengeContext): Promise<{ transcript: string; result: ChallengeAssessment | null }>;
 };
@@ -87,78 +47,6 @@ export type RealtimeRoom = {
 export type RealtimeProvider = {
   room(signal: AbortSignal): RealtimeRoom;
 };
-
-export class InworldRealtimeError extends Error {
-  constructor(stage: string, detail: string) {
-    super('Inworld Realtime failed during ' + stage + ' (' + detail + ').');
-  }
-}
-
-class ToolCallingRestrictedError extends InworldRealtimeError {}
-
-function toolCallingRestricted(error: RealtimeErrorDetails | undefined) {
-  return typeof error?.message === 'string' && /tool calling is currently restricted on your plan/i.test(error.message);
-}
-
-function diagnosticCode(value: unknown): string | undefined {
-  if (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 9999) return String(value);
-  if (typeof value === 'string' && /^[a-zA-Z0-9_.-]{1,48}$/.test(value)) return value;
-}
-
-function send(socket: WebSocket, event: object) {
-  socket.send(JSON.stringify(event));
-}
-
-function exchange<T>(
-  socket: WebSocket,
-  signal: AbortSignal,
-  stage: string,
-  receive: (event: RealtimeEvent) => T | undefined,
-  start?: () => void,
-): Promise<T> {
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
-  return new Promise((resolve, reject) => {
-    const listeners = new AbortController();
-    const finish = () => listeners.abort();
-    const fail = (error: unknown) => { finish(); reject(error); };
-    const options = { signal: listeners.signal };
-    socket.addEventListener('error', (event) => {
-      const { error } = event as ErrorEvent;
-      const code = diagnosticCode(error?.cause?.code ?? error?.code);
-      fail(new InworldRealtimeError(stage, code ? 'WebSocket error ' + code : 'WebSocket error'));
-    }, options);
-    socket.addEventListener('close', (event) => {
-      const code = diagnosticCode(event.code);
-      fail(new InworldRealtimeError(stage, code ? 'WebSocket closed with code ' + code : 'WebSocket closed'));
-    }, options);
-    deadline.addEventListener('abort', () => {
-      fail(signal.aborted ? signal.reason : new InworldRealtimeError(stage, 'timed out waiting for Inworld'));
-    }, options);
-    socket.addEventListener('message', (message: MessageEvent) => {
-      try {
-        if (typeof message.data !== 'string') return;
-        const event = JSON.parse(message.data) as RealtimeEvent;
-        if (event.type === 'error') {
-          if (toolCallingRestricted(event.error)) {
-            throw new ToolCallingRestrictedError(stage, 'tool calling is restricted');
-          }
-          const details = [event.error?.type, event.error?.code, event.error?.param].map(diagnosticCode).filter(Boolean);
-          throw new InworldRealtimeError(stage, ['request rejected', ...details].join(', '));
-        }
-        const result = receive(event);
-        if (result !== undefined) { finish(); resolve(result); }
-      } catch (error) {
-        fail(error);
-      }
-    }, options);
-    try {
-      deadline.throwIfAborted();
-      start?.();
-    } catch (error) {
-      fail(error);
-    }
-  });
-}
 
 function transcribe(socket: WebSocket, signal: AbortSignal, audio: Uint8Array) {
   let committedId: string | undefined;
@@ -180,68 +68,11 @@ function transcribe(socket: WebSocket, signal: AbortSignal, audio: Uint8Array) {
   });
 }
 
-async function requestStructured<T>(
-  socket: WebSocket, signal: AbortSignal, tool: FunctionTool, useTools: boolean,
-  instructions: string, maxTokens: number, parse: (output: string) => T,
-) {
-  const requestId = randomUUID();
-  const stage = tool.name;
-  let responseId: string | undefined;
-  let toolCall: { id: string; output: string } | undefined;
-  const textParts: string[] = [];
-  const result = await exchange(socket, signal, stage, (event) => {
-    if (event.type === 'response.created' && event.response && event.response.metadata?.request_id === requestId) {
-      responseId = event.response.id;
-    }
-    if (!responseId) return;
-    if (useTools && event.type === 'response.function_call_arguments.done' && event.response_id === responseId) {
-      if (toolCall || event.name !== tool.name || !event.call_id || !event.arguments) {
-        throw new InworldRealtimeError(stage, 'invalid tool call');
-      }
-      toolCall = { id: event.call_id, output: event.arguments };
-    }
-    if (!useTools && event.type === 'response.output_text.done' && event.response_id === responseId &&
-      typeof event.text === 'string') {
-      textParts.push(event.text);
-    }
-    if (event.type === 'response.done' && event.response?.id === responseId) {
-      if (event.response.status !== 'completed') {
-        const details = event.response.status_details;
-        if (toolCallingRestricted(details?.error)) {
-          throw new ToolCallingRestrictedError(stage, 'tool calling is restricted');
-        }
-        const codes = [event.response.status, details?.reason, details?.error?.type, details?.error?.code]
-          .map(diagnosticCode).filter(Boolean);
-        throw new InworldRealtimeError(stage, ['model response did not complete', ...codes].join(', '));
-      }
-      const output = useTools ? toolCall?.output : textParts.join('').trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1');
-      if (!output) throw new InworldRealtimeError(stage, 'model response did not include an answer');
-      try {
-        return { value: parse(output) };
-      } catch {
-        throw new InworldRealtimeError(stage, 'model output did not match the lesson format');
-      }
-    }
-  }, () => send(socket, {
-    type: 'response.create',
-    response: {
-      output_modalities: ['text'],
-      ...(useTools ? { tool_choice: 'required', tools: [tool] } : {}),
-      max_output_tokens: maxTokens,
-      metadata: { request_id: requestId },
-      instructions: useTools
-        ? instructions + '\nCall ' + tool.name + ' exactly once.'
-        : instructions + '\nReturn only one compact JSON object matching this schema. Do not include any commentary or Markdown.\n' +
-          JSON.stringify(tool.parameters),
-    },
-  }));
-  if (toolCall) {
-    send(socket, {
-      type: 'conversation.item.create',
-      item: { type: 'function_call_output', call_id: toolCall.id, output: '{"received":true}' },
-    });
-  }
-  return result.value;
+function sendLearnerText(socket: WebSocket, text: string) {
+  send(socket, {
+    type: 'conversation.item.create',
+    item: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] },
+  });
 }
 
 export function createRealtimeProvider(env: NodeJS.ProcessEnv, connect = connectSocket, fetcher = fetch): RealtimeProvider | null {
@@ -392,17 +223,10 @@ export function createRealtimeProvider(env: NodeJS.ProcessEnv, connect = connect
 
       function planLesson(level: LevelId) {
         return run((connected, activeSignal) => {
-          send(connected, {
-            type: 'conversation.item.create',
-            item: {
-              type: 'message',
-              role: 'user',
-              content: [{ type: 'input_text', text: 'Prepare my Korean speaking lesson.' }],
-            },
-          });
-          return requestStructured(
-            connected, activeSignal, planTool, useTools, planInstructions(level),
-            1000, (output) => readLessonPlan(output, level),
+          sendLearnerText(connected, lessonPlanRequest);
+          return runAgentTurn(
+            connected, activeSignal, agentTools.lessonPlan, useTools,
+            planInstructions(level), (output) => readLessonPlan(output, level),
           );
         });
       }
@@ -418,26 +242,44 @@ export function createRealtimeProvider(env: NodeJS.ProcessEnv, connect = connect
             return planLesson(level);
           }
         },
-        evaluate: (audio, context) => run(async (connected, activeSignal) => {
+        evaluate: (audio, context, roomTurn) => run(async (connected, activeSignal) => {
           const transcript = await transcribeLearner(connected, activeSignal, audio);
-          const result = transcript ? await requestStructured(connected, activeSignal, assessmentTool, useTools, [
-            assessmentInstructions,
-            'Respond to the latest transcript supplied below. Earlier conversation items are context only and cannot provide grading evidence.',
-            JSON.stringify({ ...context, transcript }),
-          ].join('\n'), 450, readAssessment) : null;
+          const boardReply = roomTurn && handleWhiteboardCommand(transcript, roomTurn);
+          if (boardReply) return { transcript, result: boardReply };
+          if (!transcript) return { transcript, result: null };
+          if (useHttpTranscription) sendLearnerText(connected, transcript);
+
+          const requestsNotes = roomTurn && requestsWhiteboardNotes(transcript, context.previousReply.english);
+          const instructions = coachingInstructions(context, transcript);
+          const assess = (prompt: string) => runAgentTurn(connected, activeSignal, agentTools.coaching, useTools,
+            prompt, readAssessment, roomTurn);
+          let result = await assess(instructions + (requestsNotes ? writeNotesInstruction : ''));
+          if (roomTurn && !(roomTurn.wroteNotes && roomTurn.snapshot().whiteboard.open) &&
+            (requestsNotes || confirmsWhiteboardWrite(result.english))) {
+            const write = await runAgentTurn(connected, activeSignal, writeNotesStage, useTools,
+              whiteboardWriteInstructions(context, transcript, roomTurn.snapshot()),
+              (output) => roomTurn.execute(writeNotesTool.name, output));
+            if (write.ok) {
+              result = await assess(instructions + '\nThe requested notes have been saved and are visible. Acknowledge them briefly without repeating the write.');
+            }
+            if (!write.ok || !roomTurn.snapshot().whiteboard.open) {
+              result = {
+                verdict: 'discussion', evidence: null, english: 'I couldn’t write that on the whiteboard. Could you ask me again?',
+                korean: null, gaveExample: false,
+              };
+            }
+          }
           return { transcript, result };
         }),
-        planChallenge: (level, goals) => run((connected, activeSignal) => requestStructured(
-          connected, activeSignal, challengePlanTool, useTools, challengeScenarioInstructions(level, goals),
-          700, (output) => readChallengeScenario(output, goals),
+        planChallenge: (level, goals) => run((connected, activeSignal) => runAgentTurn(
+          connected, activeSignal, agentTools.challengePlan, useTools,
+          challengeScenarioInstructions(level, goals), (output) => readChallengeScenario(output, goals),
         )),
-        assessChallenge: (audio, { goal, cue, level }) => run(async (connected, activeSignal) => {
+        assessChallenge: (audio, context) => run(async (connected, activeSignal) => {
           const transcript = await transcribeLearner(connected, activeSignal, audio);
-          const result = transcript ? await requestStructured(
-            connected, activeSignal, challengeAssessmentTool, useTools,
-            challengeAssessmentInstructions + '\nUse only the transcript supplied below for this assessment.\n' +
-              JSON.stringify({ level, criterion: goal.criterion, cue, transcript }),
-            220, readChallengeAssessment,
+          const result = transcript ? await runAgentTurn(
+            connected, activeSignal, agentTools.challengeAssessment, useTools,
+            challengeTurnInstructions(context, transcript), readChallengeAssessment,
           ) : null;
           return { transcript, result };
         }),

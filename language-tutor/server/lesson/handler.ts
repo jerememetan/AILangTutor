@@ -3,6 +3,8 @@ import { koreanTutorId, levelIds, maxPcmBytes, minPcmBytes, pcmAudioType } from 
 import type {
   ChallengeTaskResult, ChallengeTurn, ChallengeView, ChatMessage, LevelId, Recap, SessionView, TutorReply,
 } from '../../src/lesson/lesson-contract.ts';
+import { createRoomTurn, emptyLessonRoom, setWhiteboardOpen } from './agent/whiteboardTools.ts';
+import type { LessonRoomState, RoomTurn } from './agent/whiteboardTools.ts';
 import { challengeCueReply, challengeSummary, decideChallengeAttempt, pickChallengeGoals } from './challenge.ts';
 import type { ChallengeGoals, ChallengeScenario } from './challenge.ts';
 import type { SpokenReply, TutorVoice } from './elevenLabsVoice.ts';
@@ -44,6 +46,7 @@ type Session = {
   level: LevelId;
   plan: LessonPlan;
   progress: Progress;
+  roomState: LessonRoomState;
   latest: SessionView;
   messages: ChatMessage[];
   turnResults: Map<string, SessionView>;
@@ -115,12 +118,13 @@ function cacheReply(session: Pick<Session, 'id' | 'audio'>, reply: SpokenReply) 
   return { reply: toTutorReply(reply), audioPath: prefix + '/' + session.id + '/audio/' + id };
 }
 
-function writeView(session: Pick<Session, 'id' | 'audio' | 'plan' | 'progress' | 'messages'>, reply: SpokenReply): SessionView {
+function writeView(session: Pick<Session, 'id' | 'audio' | 'plan' | 'progress' | 'messages' | 'roomState'>, reply: SpokenReply): SessionView {
   return {
     ...recap(session.progress),
     agenda: { title: session.plan.title, goals: session.plan.goals.map(({ id, title, practice }) => ({ id, title, practice })) },
     activeGoal: currentGoal(session.plan, session.progress)?.id ?? null,
     discussing: session.progress.discussing,
+    roomState: { whiteboard: session.roomState.whiteboard },
     ...cacheReply(session, reply),
     messages: snapshotMessages(session.messages),
   };
@@ -346,6 +350,7 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
               id: randomUUID(),
               plan,
               progress: newProgress(),
+              roomState: emptyLessonRoom,
               audio: new Map<string, ReplyAudio>(),
               messages: [] as ChatMessage[],
               room,
@@ -383,7 +388,7 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
       }
     }
 
-    const match = pathname.match(/^\/api\/lesson\/sessions\/([a-f0-9-]{36})\/(turns|end|audio\/([a-f0-9-]{36})|challenge\/(?:start|turns|end))$/i);
+    const match = pathname.match(/^\/api\/lesson\/sessions\/([a-f0-9-]{36})\/(turns|end|whiteboard\/(?:open|close)|audio\/([a-f0-9-]{36})|challenge\/(?:start|turns|end))$/i);
     const session = match && sessions.get(match[1]);
     if (!session || !owner || owner !== session.owner) {
       return problem(404, 'This lesson is unavailable. Return to the level picker to start again.');
@@ -396,6 +401,8 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
       session.turnResults.clear();
       session.messages.length = 0;
       delete session.latest.transcript;
+      session.roomState = emptyLessonRoom;
+      session.latest.roomState = { whiteboard: emptyLessonRoom.whiteboard };
       session.challenge = null;
       return json(recap(session.progress));
     }
@@ -409,6 +416,12 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
 
     if (request.method === 'POST') {
       switch (match[2]) {
+        case 'whiteboard/open':
+        case 'whiteboard/close':
+          if (session.pendingTurn) return problem(409, 'Wait for Jiwon to finish processing your turn.');
+          session.roomState = setWhiteboardOpen(session.roomState, match[2] === 'whiteboard/open');
+          session.latest = { ...session.latest, roomState: { whiteboard: session.roomState.whiteboard } };
+          return json(session.latest);
         case 'challenge/start':
           return startChallenge(session);
         case 'challenge/turns':
@@ -430,7 +443,7 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
     }
     if (session.ended) return problem(409, 'This lesson has ended.');
     const cached = session.turnResults.get(id);
-    if (cached) return json(cached);
+    if (cached) return json({ ...cached, roomState: { whiteboard: session.roomState.whiteboard } });
     const pending = pendingReply(session.pendingTurn, id);
     if (pending) return pending;
     if (session.challengeStart || session.challenge?.latest.status === 'active') {
@@ -448,6 +461,7 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
     return processTurn(session, id, async () => {
       try {
         let turn: LessonTurn;
+        let roomTurn: RoomTurn | undefined;
         if (kind === 'speech' && file instanceof Blob) {
           const bytes = new Uint8Array(await file.arrayBuffer());
           const context = {
@@ -458,14 +472,27 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
             discussing: session.progress.discussing || !goal,
             recentDialogue: session.messages.slice(-6),
           };
-          turn = { id, goal: goal?.id ?? null, kind, ...await session.room.evaluate(bytes, context) };
+          roomTurn = createRoomTurn(session.roomState, goal ?? null);
+          const { transcript, result } = await session.room.evaluate(bytes, context, roomTurn);
+          const assessment = roomTurn.changedBoard && result?.verdict === 'demonstrated'
+            ? { ...result, verdict: 'discussion' as const, evidence: null }
+            : result;
+          turn = { id, goal: goal?.id ?? null, kind, transcript, result: assessment };
         } else if (goal && kind !== 'speech') {
           turn = { id, goal: goal.id, kind };
         } else {
           return problem(400, 'The turn is invalid. Try a new turn.');
         }
         if (session.ended || session.controller.signal.aborted) return problem(409, 'This lesson has ended.');
-        const { progress, reply } = applyTurn(session.plan, session.progress, turn);
+        const boardHelp = goal && turn.kind === 'speech' && roomTurn?.showedExample(turn.result?.evidence ?? null);
+        const priorProgress = boardHelp ? {
+          ...session.progress,
+          recallRequired: true,
+          helpByGoal: { ...session.progress.helpByGoal, [goal.id]: 'Practised with a whiteboard example.' },
+        } : session.progress;
+        const { progress, reply } = applyTurn(session.plan, priorProgress, turn);
+        const roomState = roomTurn?.state ?? session.roomState;
+        session.roomState = priorProgress.recallRequired && !progress.recallRequired ? setWhiteboardOpen(roomState, false) : roomState;
         session.progress = progress;
         if (turn.kind === 'hint') {
           pushLearnerMessage(session, 'Asked for a hint', 'hint');
