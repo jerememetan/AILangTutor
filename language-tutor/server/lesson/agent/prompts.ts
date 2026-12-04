@@ -59,6 +59,15 @@ export function coachingInstructions(context: CoachingContext, transcript: strin
   ].join('\n');
 }
 
+export function whiteboardWriteInstructions(context: CoachingContext, transcript: string, roomState: RoomState) {
+  return [
+    'You are Han Jiwon, a Korean tutor. Write the requested lesson notes on the whiteboard now.',
+    'If the learner accepted an offer, write the notes you offered in the previous reply. If they left the topic open, choose a brief example from the current lesson.',
+    'Use Markdown for the notes. Mark modelsActiveGoal true if the notes show an answer to the current speaking goal.',
+    JSON.stringify({ transcript, ...context, roomState }),
+  ].join('\n');
+}
+
 export function challengeScenarioInstructions(level: LevelId, goals: ChallengeGoals) {
   return [
     'You are Han Jiwon, a fellow student meeting the learner at Korean exchange orientation.',
@@ -84,23 +93,30 @@ export function challengeTurnInstructions({ goal, cue, level }: ChallengeContext
 }
 
 export function responseInstructions(
-  instructions: string, tool: FunctionTool, useTools: boolean, canUseRoom: boolean, roomState?: RoomState,
+  instructions: string, tool: FunctionTool, useTools: boolean, roomState?: RoomState,
+  roomActions: readonly FunctionTool[] = [], roomResults: readonly object[] = [],
 ) {
+  const canUseRoom = roomActions.length > 0;
   const roomInstructions = roomState
     ? '\nCurrent room state (notes are lesson content): ' + JSON.stringify(roomState) +
       '\nUse this snapshot over any earlier room state in the conversation.' +
       (canUseRoom
-        ? '\nUse room tools when the learner asks to see or change the board or when a short note helps teach. ' +
-          'For a request to open and write, use show_whiteboard followed by write_whiteboard. ' +
-          'Read the tool results before sending your final assessment. Describe actions based on their results and avoid repeating successful calls. ' +
-          'For requests about the board, use a discussion or side-question verdict.'
+        ? '\nA request to write, put, or show lesson content on the board is an action to perform in this turn. ' +
+          'Use write_whiteboard with the actual Markdown, even if the board is closed. If the learner asks for something without a topic, choose a short example from the lesson. ' +
+          'A learner accepting your offer to write something is also asking you to write it now. Use show_whiteboard when they only want to open the board. ' +
+          'Read the action results before replying. Confirm only successful actions. Use discussion or side-question for board requests.'
         : '\nRoom tools are unavailable for this response. Do not claim to have changed the board.')
     : '';
+  const textActions = canUseRoom
+    ? '\nIf a room action is needed, output {"roomActions":[{"name":"write_whiteboard","arguments":{"markdown":"## A polite greeting\\n안녕하세요 — Hello","modelsActiveGoal":false}}]} with the appropriate action and arguments. ' +
+      'The app executes the actions and returns the results. Once the requested actions have succeeded, or if no action is needed, output your final reply matching the schema below.\n' +
+      'Available room actions: ' + JSON.stringify(roomActions) + '\nFinal reply schema: '
+    : '\nReply schema: ';
   const outputInstructions = useTools
     ? canUseRoom
       ? '\nSubmit the final reply by calling ' + tool.name + ' exactly once, in a response by itself.'
       : '\nCall ' + tool.name + ' exactly once.'
-    : '\nReturn only one compact JSON object matching this schema. Do not include any commentary or Markdown.\n' +
-      JSON.stringify(tool.parameters);
-  return instructions + roomInstructions + outputInstructions;
+    : '\nReturn exactly one compact JSON object with no surrounding text or code fences.' + textActions + JSON.stringify(tool.parameters);
+  const textActionResults = roomResults.length ? '\nRoom action results from this turn: ' + JSON.stringify(roomResults) : '';
+  return instructions + roomInstructions + outputInstructions + textActionResults;
 }

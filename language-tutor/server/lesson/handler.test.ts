@@ -228,8 +228,8 @@ function sendToolResult(socket: FakeInworldSocket, request: ClientEvent, result:
 
 const pcmClip = new Blob([new Uint8Array(minPcmBytes)], { type: pcmAudioType });
 
-function closeBoardRequest(session: TestSession, cookie = session.cookie) {
-  return new Request(`${base}/${session.sessionId}/whiteboard/close`, {
+function whiteboardRequest(session: TestSession, action: 'open' | 'close', cookie = session.cookie) {
+  return new Request(`${base}/${session.sessionId}/whiteboard/${action}`, {
     method: 'POST', headers: { Cookie: cookie },
   });
 }
@@ -305,11 +305,15 @@ test('Inworld gets results for distinct room tools and the latest state after th
   assert.deepEqual(results.get('write'), { ok: true, roomState: written });
   assert.equal(write.completed.length, 0);
 
-  assert.equal((await handler(closeBoardRequest(session, ''))).status, 404);
-  const manualClose = await (await handler(closeBoardRequest(session))).json() as SessionView;
+  assert.equal((await handler(whiteboardRequest(session, 'open', ''))).status, 404);
+  const manualClose = await (await handler(whiteboardRequest(session, 'close'))).json() as SessionView;
   assert.deepEqual(manualClose.roomState, closed);
   assert.equal(manualClose.audioPath, write.audioPath);
   assert.deepEqual((await say('Retry the same recording', firstId)).roomState, closed);
+  const manualOpen = await (await handler(whiteboardRequest(session, 'open'))).json() as SessionView;
+  assert.deepEqual(manualOpen.roomState, written);
+  assert.equal(manualOpen.audioPath, write.audioPath);
+  await handler(whiteboardRequest(session, 'close'));
 
   batch = [{ name: 'get_room_state', id: 'peek', args: {} }];
   expectedBefore = closed;
@@ -397,7 +401,7 @@ test('failed turns discard board edits and a learner close cannot race a speakin
   const id = randomUUID();
   const first = handler(turn(session, 'goal-1', 'Open the board.', id));
   await started;
-  const concurrentClose = await handler(closeBoardRequest(session));
+  const concurrentClose = await handler(whiteboardRequest(session, 'close'));
   failTurn();
   assert.equal(concurrentClose.status, 409);
   assert.equal((await first).status, 502);
@@ -406,14 +410,17 @@ test('failed turns discard board edits and a learner close cannot race a speakin
   assert.deepEqual((await retry.json() as SessionView).roomState, session.view.roomState);
 });
 
-test('plans and assesses via validated text when the Inworld account restricts tools', async () => {
+test('plans, uses the whiteboard, and assesses via validated text when Inworld restricts tools', async () => {
   let connections = 0;
   let toolRequests = 0;
+  let transcript = 'Please open the whiteboard and write a note.';
+  const markdown = '## Saying hello';
+  let boardRequests = 0;
   const provider = createRealtimeProvider({ INWORLD_API_KEY: 'fake' }, () => {
     connections++;
     return new FakeInworldSocket((socket, event) => {
       if (event.type === 'session.update') socket.emit({ type: 'session.updated' });
-      if (event.type === 'input_audio_buffer.commit') sendTranscript(socket, clips.greeting);
+      if (event.type === 'input_audio_buffer.commit') sendTranscript(socket, transcript);
       if (event.type !== 'response.create' || !event.response) return;
       assert.ok(event.response.max_output_tokens <= 1000);
       if (event.response.tools) {
@@ -423,9 +430,24 @@ test('plans and assesses via validated text when the Inworld account restricts t
       }
       assert.equal(event.response.tool_choice, undefined);
       assert.match(event.response.instructions, /one compact JSON object/);
-      const output = event.response.instructions.includes('Write a brief English welcome')
-        ? modelAgenda('beginner')
-        : demonstrated(clips.greeting);
+      const instructions = event.response.instructions;
+      let output: object;
+      if (instructions.includes('Write a brief English welcome')) {
+        output = modelAgenda('beginner');
+      } else if (transcript === clips.greeting) {
+        output = demonstrated(clips.greeting);
+      } else if (++boardRequests === 1) {
+        assert.match(instructions, /"roomActions"/);
+        assert.match(instructions, /asking for visible notes now/);
+        output = { verdict: 'discussion', evidence: null, english: 'I’ll put a note on the whiteboard.', korean: null, gaveExample: false };
+      } else if (boardRequests === 2) {
+        assert.match(instructions, /Write the requested lesson notes on the whiteboard now/);
+        output = { markdown, modelsActiveGoal: false };
+      } else {
+        assert.match(instructions, /"whiteboard":\{"open":true,"notes":\{"markdown":"## Saying hello"/);
+        assert.match(instructions, /notes have been saved and are visible/);
+        output = { verdict: 'discussion', evidence: null, english: 'The board is open.', korean: null, gaveExample: false };
+      }
       const response = { id: 'text-response', metadata: event.response.metadata };
       socket.emit({ type: 'response.created', response });
       socket.emit({ type: 'response.output_text.done', response_id: 'old-response', text: 'unrelated' });
@@ -436,6 +458,25 @@ test('plans and assesses via validated text when the Inworld account restricts t
   const handler = createLessonHandler(provider, fixtureVoice);
   const session = await enter(handler);
   assert.equal(session.view.agenda.goals.length, 2);
+  const combinedRequest = transcript;
+  transcript = 'Um, actually can you open up the whiteboard?';
+  const opened = await handler(turn(session, 'goal-1', transcript));
+  assert.equal(opened.status, 200);
+  const openedView = await opened.json() as SessionView;
+  assert.deepEqual(openedView.roomState.whiteboard, { open: true, notes: null });
+  assert.equal(openedView.reply.english, 'The whiteboard is open.');
+  assert.equal(openedView.activeGoal, 'goal-1');
+  transcript = 'Please close the whiteboard.';
+  const closed = await handler(turn(session, 'goal-1', transcript));
+  assert.equal(closed.status, 200);
+  assert.deepEqual((await closed.json() as SessionView).roomState.whiteboard, { open: false, notes: null });
+  assert.equal(boardRequests, 0);
+  transcript = combinedRequest;
+  const board = await handler(turn(session, 'goal-1', transcript));
+  assert.equal(board.status, 200);
+  assert.deepEqual((await board.json() as SessionView).roomState.whiteboard, { open: true, notes: { markdown } });
+  assert.equal(boardRequests, 3);
+  transcript = clips.greeting;
   const answer = await handler(turn(session, 'goal-1', clips.greeting));
   assert.equal(answer.status, 200);
   assert.equal((await answer.json() as SessionView).activeGoal, 'goal-2');

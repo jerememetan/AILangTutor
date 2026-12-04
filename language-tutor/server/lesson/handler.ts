@@ -3,7 +3,7 @@ import { koreanTutorId, levelIds, maxPcmBytes, minPcmBytes, pcmAudioType } from 
 import type {
   ChallengeTaskResult, ChallengeTurn, ChallengeView, ChatMessage, LevelId, Recap, SessionView, TutorReply,
 } from '../../src/lesson/lesson-contract.ts';
-import { closeWhiteboard, createRoomTurn, emptyLessonRoom } from './agent/whiteboardTools.ts';
+import { createRoomTurn, emptyLessonRoom, setWhiteboardOpen } from './agent/whiteboardTools.ts';
 import type { LessonRoomState, RoomTurn } from './agent/whiteboardTools.ts';
 import { challengeCueReply, challengeSummary, decideChallengeAttempt, pickChallengeGoals } from './challenge.ts';
 import type { ChallengeGoals, ChallengeScenario } from './challenge.ts';
@@ -388,7 +388,7 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
       }
     }
 
-    const match = pathname.match(/^\/api\/lesson\/sessions\/([a-f0-9-]{36})\/(turns|end|whiteboard\/close|audio\/([a-f0-9-]{36})|challenge\/(?:start|turns|end))$/i);
+    const match = pathname.match(/^\/api\/lesson\/sessions\/([a-f0-9-]{36})\/(turns|end|whiteboard\/(?:open|close)|audio\/([a-f0-9-]{36})|challenge\/(?:start|turns|end))$/i);
     const session = match && sessions.get(match[1]);
     if (!session || !owner || owner !== session.owner) {
       return problem(404, 'This lesson is unavailable. Return to the level picker to start again.');
@@ -416,9 +416,10 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
 
     if (request.method === 'POST') {
       switch (match[2]) {
+        case 'whiteboard/open':
         case 'whiteboard/close':
           if (session.pendingTurn) return problem(409, 'Wait for Jiwon to finish processing your turn.');
-          session.roomState = closeWhiteboard(session.roomState);
+          session.roomState = setWhiteboardOpen(session.roomState, match[2] === 'whiteboard/open');
           session.latest = { ...session.latest, roomState: { whiteboard: session.roomState.whiteboard } };
           return json(session.latest);
         case 'challenge/start':
@@ -491,7 +492,7 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
         } : session.progress;
         const { progress, reply } = applyTurn(session.plan, priorProgress, turn);
         const roomState = roomTurn?.state ?? session.roomState;
-        session.roomState = priorProgress.recallRequired && !progress.recallRequired ? closeWhiteboard(roomState) : roomState;
+        session.roomState = priorProgress.recallRequired && !progress.recallRequired ? setWhiteboardOpen(roomState, false) : roomState;
         session.progress = progress;
         if (turn.kind === 'hint') {
           pushLearnerMessage(session, 'Asked for a hint', 'hint');

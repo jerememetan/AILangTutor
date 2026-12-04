@@ -2,6 +2,7 @@ import type { GoalId } from '../../../src/lesson/lesson-contract.ts';
 import type { BoardNotes, RoomState } from '../../../src/lesson/room-state.ts';
 import { groundedKoreanQuote } from '../assessment.ts';
 import type { LessonGoal } from '../lessonPlan.ts';
+import type { Assessment } from '../session.ts';
 import type { FunctionTool } from './tools.ts';
 
 export type LessonRoomState = RoomState & { exampleFor: GoalId | null };
@@ -28,12 +29,10 @@ const definitions = {
   show_whiteboard: {
     description: 'Open the whiteboard and show its saved notes, if any.',
     parameters: noArguments,
-    run: (state) => ({
-      state: state.whiteboard.open ? state : { ...state, whiteboard: { ...state.whiteboard, open: true } },
-    }),
+    run: (state) => ({ state: setWhiteboardOpen(state, true) }),
   },
   write_whiteboard: {
-    description: 'Replace the Markdown document on an open whiteboard. Open it first if it is closed.',
+    description: 'Write a Markdown note, replacing any previous notes and opening the whiteboard. Use when the learner asks you to put something on the board.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -46,8 +45,7 @@ const definitions = {
       },
       required: ['markdown', 'modelsActiveGoal'],
     },
-    run(state, args, goal) {
-      if (!state.whiteboard.open) return { error: 'Open the whiteboard before writing.' };
+    run(_state, args, goal) {
       const notes = readNotes(args);
       if (!notes) return { error: `Supply nonempty Markdown up to ${maxMarkdownLength} characters and modelsActiveGoal.` };
       return {
@@ -58,7 +56,7 @@ const definitions = {
   hide_whiteboard: {
     description: 'Close the whiteboard and keep the notes for later.',
     parameters: noArguments,
-    run: (state) => ({ state: closeWhiteboard(state) }),
+    run: (state) => ({ state: setWhiteboardOpen(state, false) }),
   },
 } satisfies Record<string, WhiteboardTool>;
 
@@ -78,8 +76,8 @@ function readNotes(args: Record<string, unknown>): BoardNotes | null {
   return text.trim() && Array.from(text).length <= maxMarkdownLength ? { markdown: text } : null;
 }
 
-export function closeWhiteboard(state: LessonRoomState): LessonRoomState {
-  return state.whiteboard.open ? { ...state, whiteboard: { ...state.whiteboard, open: false } } : state;
+export function setWhiteboardOpen(state: LessonRoomState, open: boolean): LessonRoomState {
+  return state.whiteboard.open === open ? state : { ...state, whiteboard: { ...state.whiteboard, open } };
 }
 
 const boardComparison = (text: string) => text.normalize('NFC').replace(/[\p{P}\s`]+/gu, '');
@@ -91,6 +89,7 @@ const containsAnswer = (notes: BoardNotes, answer: string | null) => answer !== 
 // state along with the assessment, so a failed or retried turn cannot leak edits.
 export function createRoomTurn(initial: LessonRoomState, goal: LessonGoal | null) {
   let state = initial;
+  let wroteNotes = false;
 
   const snapshot = (): RoomState => ({ whiteboard: state.whiteboard });
   const success = () => ({ ok: true as const, roomState: snapshot() });
@@ -111,6 +110,7 @@ export function createRoomTurn(initial: LessonRoomState, goal: LessonGoal | null
     const result = tool.run(state, args, goal);
     if ('error' in result) return failure(result.error);
     state = result.state;
+    if (name === 'write_whiteboard') wroteNotes = true;
     return success();
   }
 
@@ -125,6 +125,7 @@ export function createRoomTurn(initial: LessonRoomState, goal: LessonGoal | null
     snapshot,
     execute,
     get state() { return state; },
+    get wroteNotes() { return wroteNotes; },
     get changedBoard() { return state !== initial; },
     showedExample(evidence: string | null) {
       // The browser only sees the board before and after the turn.
@@ -134,3 +135,38 @@ export function createRoomTurn(initial: LessonRoomState, goal: LessonGoal | null
 }
 
 export type RoomTurn = ReturnType<typeof createRoomTurn>;
+
+const boardWrite = /\b(?:write|put|add|show|type|draw|place)\b[^.!?]*\b(?:on(?:to)?|in(?:side)?) (?:the |your )?white\s*board\b/i;
+
+export function requestsWhiteboardNotes(transcript: string, previousReply: string) {
+  const action = boardWrite.exec(transcript) ??
+    /\b(?:open|show)\b[^.!?]*white\s*board\b[^.!?]*\b(?:and|then) (?:write|add|put|type|draw)\b/i.exec(transcript);
+  if (action) {
+    const beforeAction = transcript.slice(0, action.index).split(/[.!?,;]/).at(-1) ?? '';
+    return !/\b(?:not|never|don['’]t|shouldn['’]t|how (?:do|to)|how can i)\b/i.test(beforeAction);
+  }
+  const acceptsOffer = /^(?:yes|yeah|sure|okay|ok)[,.! ]*(?:(?:go ahead|do that)(?: please)?|please)?[.! ]*$/i.test(transcript.trim());
+  return acceptsOffer && /\b(?:i can|would you like me to|do you want me to|shall i)\b/i.test(previousReply) && boardWrite.test(previousReply);
+}
+
+export function confirmsWhiteboardWrite(reply: string) {
+  return /\bi(?:['’](?:ve|ll)| (?:have|will))\s+(?:now\s+)?(?:written|put|added|write|add)\b[^.!?]*\b(?:on(?:to)?|in(?:side)?) (?:the |your )?white\s*board\b/i.test(reply);
+}
+
+export function handleWhiteboardCommand(transcript: string, room: RoomTurn): Assessment | null {
+  const request = transcript.toLowerCase().replace(/[,.!?]+/g, ' ').trim().replace(/\s+/g, ' ')
+    .replace(/^(?:(?:um+|uh+|okay|actually|please|(?:can|could|would) you) )+/, '')
+    .replace(/ please$/, '');
+  const open = /^(?:(?:open(?: up)?|show(?: me)?) (?:the |your )?)?white ?board$/.test(request);
+  const close = /^(?:close|hide) (?:the |your )?white ?board$/.test(request);
+  if (!open && !close) return null;
+
+  room.execute(open ? 'show_whiteboard' : 'hide_whiteboard', '{}');
+  return {
+    verdict: 'discussion',
+    evidence: null,
+    english: open ? "The whiteboard is open." : "I've closed the whiteboard.",
+    korean: null,
+    gaveExample: false,
+  };
+}

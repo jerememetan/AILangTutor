@@ -3,10 +3,12 @@ import { pcmSampleRate } from '../../src/lesson/lesson-contract.ts';
 import type { LevelId } from '../../src/lesson/lesson-contract.ts';
 import {
   challengeScenarioInstructions, challengeTurnInstructions, coachingInstructions, lessonPlanRequest, planInstructions,
+  whiteboardWriteInstructions,
 } from './agent/prompts.ts';
 import type { CoachingContext } from './agent/prompts.ts';
 import { runAgentTurn } from './agent/runTurn.ts';
 import { agentTools } from './agent/tools.ts';
+import { confirmsWhiteboardWrite, handleWhiteboardCommand, requestsWhiteboardNotes, whiteboardTool } from './agent/whiteboardTools.ts';
 import type { RoomTurn } from './agent/whiteboardTools.ts';
 import { readAssessment } from './assessment.ts';
 import { readChallengeAssessment, readChallengeScenario } from './challenge.ts';
@@ -31,6 +33,9 @@ const vocabulary = ['안녕하세요', '한글'];
 const hangul = /\p{Script=Hangul}/u;
 const hanOrKana = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 const audioChunkBytes = pcmSampleRate * 2 / 10;
+const writeNotesInstruction = '\nThe learner is asking for visible notes now. Call write_whiteboard with useful Markdown for their request before submitting the spoken reply.';
+const writeNotesTool = whiteboardTool('write_whiteboard');
+const writeNotesStage = { finalTool: writeNotesTool, actions: [], maxTokens: agentTools.coaching.maxTokens };
 
 export type RealtimeRoom = {
   plan(level: LevelId): Promise<LessonPlan>;
@@ -60,6 +65,13 @@ function transcribe(socket: WebSocket, signal: AbortSignal, audio: Uint8Array) {
       send(socket, { type: 'input_audio_buffer.append', audio: Buffer.from(chunk).toString('base64') });
     }
     send(socket, { type: 'input_audio_buffer.commit' });
+  });
+}
+
+function sendLearnerText(socket: WebSocket, text: string) {
+  send(socket, {
+    type: 'conversation.item.create',
+    item: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] },
   });
 }
 
@@ -211,14 +223,7 @@ export function createRealtimeProvider(env: NodeJS.ProcessEnv, connect = connect
 
       function planLesson(level: LevelId) {
         return run((connected, activeSignal) => {
-          send(connected, {
-            type: 'conversation.item.create',
-            item: {
-              type: 'message',
-              role: 'user',
-              content: [{ type: 'input_text', text: lessonPlanRequest }],
-            },
-          });
+          sendLearnerText(connected, lessonPlanRequest);
           return runAgentTurn(
             connected, activeSignal, agentTools.lessonPlan, useTools,
             planInstructions(level), (output) => readLessonPlan(output, level),
@@ -239,8 +244,31 @@ export function createRealtimeProvider(env: NodeJS.ProcessEnv, connect = connect
         },
         evaluate: (audio, context, roomTurn) => run(async (connected, activeSignal) => {
           const transcript = await transcribeLearner(connected, activeSignal, audio);
-          const result = transcript ? await runAgentTurn(connected, activeSignal, agentTools.coaching, useTools,
-            coachingInstructions(context, transcript), readAssessment, roomTurn) : null;
+          const boardReply = roomTurn && handleWhiteboardCommand(transcript, roomTurn);
+          if (boardReply) return { transcript, result: boardReply };
+          if (!transcript) return { transcript, result: null };
+          if (useHttpTranscription) sendLearnerText(connected, transcript);
+
+          const requestsNotes = roomTurn && requestsWhiteboardNotes(transcript, context.previousReply.english);
+          const instructions = coachingInstructions(context, transcript);
+          const assess = (prompt: string) => runAgentTurn(connected, activeSignal, agentTools.coaching, useTools,
+            prompt, readAssessment, roomTurn);
+          let result = await assess(instructions + (requestsNotes ? writeNotesInstruction : ''));
+          if (roomTurn && !(roomTurn.wroteNotes && roomTurn.snapshot().whiteboard.open) &&
+            (requestsNotes || confirmsWhiteboardWrite(result.english))) {
+            const write = await runAgentTurn(connected, activeSignal, writeNotesStage, useTools,
+              whiteboardWriteInstructions(context, transcript, roomTurn.snapshot()),
+              (output) => roomTurn.execute(writeNotesTool.name, output));
+            if (write.ok) {
+              result = await assess(instructions + '\nThe requested notes have been saved and are visible. Acknowledge them briefly without repeating the write.');
+            }
+            if (!write.ok || !roomTurn.snapshot().whiteboard.open) {
+              result = {
+                verdict: 'discussion', evidence: null, english: 'I couldn’t write that on the whiteboard. Could you ask me again?',
+                korean: null, gaveExample: false,
+              };
+            }
+          }
           return { transcript, result };
         }),
         planChallenge: (level, goals) => run((connected, activeSignal) => runAgentTurn(

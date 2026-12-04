@@ -5,6 +5,18 @@ import type { RoomTurn } from './whiteboardTools.ts';
 
 const maxRoomCalls = 6;
 
+function readRoomActions(output: string) {
+  const value = JSON.parse(output);
+  if (!value || typeof value !== 'object' || !Object.hasOwn(value, 'roomActions')) return null;
+  if (Object.keys(value).length !== 1 || !Array.isArray(value.roomActions) ||
+    !value.roomActions.length || value.roomActions.length > maxRoomCalls) throw new Error('Invalid room actions.');
+  return value.roomActions.map((action: { name?: unknown; arguments?: unknown } | null) => {
+    if (typeof action?.name !== 'string' || !action.arguments ||
+      typeof action.arguments !== 'object' || Array.isArray(action.arguments)) throw new Error('Invalid room action.');
+    return { name: action.name, arguments: JSON.stringify(action.arguments) };
+  });
+}
+
 export async function runAgentTurn<T>(
   socket: WebSocket, signal: AbortSignal, stage: AgentStage, useTools: boolean,
   instructions: string, parse: (output: string) => T, roomTurn?: RoomTurn,
@@ -13,10 +25,23 @@ export async function runAgentTurn<T>(
   const actionNames = new Set(actions.map(({ name }) => name));
   let roomCallsRemaining = maxRoomCalls;
   const seenCalls = new Set<string>();
+  let roomResults: object[] = [];
+
+  function executeAction(name: string, argumentsJson: string) {
+    if (!roomTurn) throw new InworldRealtimeError(tool.name, 'room state unavailable');
+    if (roomCallsRemaining === 0) {
+      return { ok: false, error: 'Room tool limit reached for this turn.', roomState: roomTurn.snapshot() };
+    }
+    roomCallsRemaining--;
+    return actionNames.has(name)
+      ? roomTurn.execute(name, argumentsJson)
+      : { ok: false, error: 'This tool is unavailable in this stage.', roomState: roomTurn.snapshot() };
+  }
+
   while (true) {
-    const canUseRoom = Boolean(useTools && roomTurn && actions.length && roomCallsRemaining);
-    const tools = useTools ? [tool, ...(canUseRoom ? actions : [])] : [];
-    const prompt = responseInstructions(instructions, tool, useTools, canUseRoom, roomTurn?.snapshot());
+    const roomActions = roomTurn && roomCallsRemaining > 0 ? actions : [];
+    const tools = useTools ? [tool, ...roomActions] : [];
+    const prompt = responseInstructions(instructions, tool, useTools, roomTurn?.snapshot(), roomActions, roomResults);
     const response = await requestOutput(socket, signal, tool.name, tools, prompt, maxTokens);
     for (const call of response.calls) {
       if (seenCalls.has(call.id)) throw new InworldRealtimeError(tool.name, 'reused tool call ID');
@@ -24,18 +49,12 @@ export async function runAgentTurn<T>(
     }
 
     // Keep the assessment open until the model has read the results of its room calls.
-    if (canUseRoom && roomTurn && response.calls.some((call) => call.name !== tool.name)) {
+    if (roomActions.length && response.calls.some((call) => call.name !== tool.name)) {
       for (const call of response.calls) {
         if (call.name === tool.name) {
           sendToolOutput(socket, call, { ok: false, error: 'Submit the assessment after reviewing the room tool results.' });
-        } else if (roomCallsRemaining > 0) {
-          roomCallsRemaining--;
-          const result = actionNames.has(call.name)
-            ? roomTurn.execute(call.name, call.arguments)
-            : { ok: false, error: 'This tool is unavailable in this stage.', roomState: roomTurn.snapshot() };
-          sendToolOutput(socket, call, result);
         } else {
-          sendToolOutput(socket, call, { ok: false, error: 'Room tool limit reached for this turn.', roomState: roomTurn.snapshot() });
+          sendToolOutput(socket, call, executeAction(call.name, call.arguments));
         }
       }
       continue;
@@ -48,6 +67,15 @@ export async function runAgentTurn<T>(
     if (!output) throw new InworldRealtimeError(tool.name, 'model response did not include an answer');
     let value: T;
     try {
+      if (!useTools && roomActions.length) {
+        const requestedActions = readRoomActions(output);
+        if (requestedActions) {
+          roomResults = requestedActions.map((action: { name: string; arguments: string }) => ({
+            name: action.name, result: executeAction(action.name, action.arguments),
+          }));
+          continue;
+        }
+      }
       value = parse(output);
     } catch {
       throw new InworldRealtimeError(tool.name, 'model output did not match the lesson format');
