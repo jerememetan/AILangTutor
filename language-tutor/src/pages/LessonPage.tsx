@@ -5,6 +5,7 @@ import ChatHistoryPanel from '../components/ChatHistoryPanel';
 import LessonDock, { LessonDockButton } from '../components/LessonDock';
 import TutorAvatar from '../components/TutorAvatar';
 import { getLevel } from '../data/levels';
+import { tutorBackdrops } from '../data/tutorBackdrops';
 import type { Tutor } from '../data/tutors';
 import { koreanTutorId } from '../lesson/lesson-contract';
 import type { ChallengeView, LevelId, Recap } from '../lesson/lesson-contract';
@@ -54,12 +55,13 @@ function LessonRoom({ tutor, level, back }: { tutor: Tutor; level: LevelId; back
   const agenda = view?.agenda;
   const lessonMedia = recap || (session.challenge && view?.audioPath === lessonAudioBeforeChallenge) ? undefined : view;
   const audioPath = challenge?.audioPath ?? lessonMedia?.audioPath;
+  const backdrop = tutorBackdrops[tutor.id];
   const tutorAudio = useStreamingTutorAudio(audioPath, sound);
   const speaking = tutorAudio.status === 'playing';
   const loadingAudio = tutorAudio.status === 'loading';
   const activeGoal = view?.activeGoal;
   const canCapture = Boolean(activeChallenge || (!challenge && view && !recap));
-  const activePrompt = agenda?.goals.find((goal) => goal.id === activeGoal)?.practice;
+  const enablingMic = mic.status === 'permission';
   const holding = mic.status === 'starting' || mic.status === 'recording';
   const capturing = holding || mic.status === 'finishing';
   const boardControlDisabled = pending || capturing || Boolean(session.failedAction) || session.roomExpired;
@@ -69,7 +71,8 @@ function LessonRoom({ tutor, level, back }: { tutor: Tutor; level: LevelId; back
   const reply = challenge?.reply ?? lessonMedia?.reply;
   const transcript = challenge ? challenge.transcript : lessonMedia?.transcript;
   const message = session.error || mic.error;
-  const textFallback = !captions && (!sound || tutorAudio.status === 'blocked' || tutorAudio.status === 'error');
+  const showTutorText = (captions || !sound || tutorAudio.status === 'blocked' || tutorAudio.status === 'error') && reply && !recap;
+  const showTranscript = !pending && !capturing && !session.error && transcript !== undefined;
   const retryLabel = session.failedAction === 'challenge-start' ? 'Retry challenge setup'
     : session.failedAction === 'challenge-end' ? 'Retry closing challenge'
     : session.failedAction === 'whiteboard' ? 'Retry whiteboard'
@@ -93,6 +96,7 @@ function LessonRoom({ tutor, level, back }: { tutor: Tutor; level: LevelId; back
   return (
     <main className="lesson-room lesson-immersive">
       <div className="lesson-video">
+        {backdrop && <img className="lesson-backdrop" src={backdrop} alt="" />}
         <div className="lesson-avatar"><TutorAvatar tutor={tutor} large mouth={tutorAudio.mouth} /></div>
       </div>
       <div className="lesson-heading">
@@ -116,25 +120,26 @@ function LessonRoom({ tutor, level, back }: { tutor: Tutor; level: LevelId; back
 
       <div className="lesson-layout">
         <section className="lesson-call" aria-label="Tutor call">
-          <div className="lesson-stage-status">
-            <strong>{tutor.name}</strong>
-          </div>
-          {captions && reply && !recap && (
-            <div className="lesson-captions" aria-label="Tutor captions">
-              <TutorCaption reply={reply} />
-            </div>
-          )}
-          {!pending && !capturing && !session.error && transcript !== undefined && (
-            <p className="lesson-transcript" aria-live="polite">
-              <strong>I heard</strong> {transcript
-                ? <q dir="auto"><KoreanReading text={transcript} /></q>
-                : <span>Couldn’t transcribe that clearly</span>}
-            </p>
+          {(showTutorText || showTranscript) && (
+            <section className="lesson-live-exchange" aria-label="Current exchange">
+              {showTranscript && (
+                <p className="lesson-transcript" aria-live="polite">
+                  <strong>I heard</strong>
+                  {transcript ? <q dir="auto"><KoreanReading text={transcript} /></q> : <span>Couldn't transcribe that clearly</span>}
+                </p>
+              )}
+              {showTutorText && (
+                <div className="lesson-live-reply" aria-label="Tutor captions">
+                  <strong className="lesson-stage-status">{tutor.name}</strong>
+                  <TutorCaption reply={reply} />
+                </div>
+              )}
+            </section>
           )}
           <LessonDock>
             <LessonDockButton icon={mic.armed ? Mic : MicOff}
-              label={mic.armed ? 'Mic on' : mic.status === 'permission' ? 'Opening…' : 'Mic off'}
-              aria-pressed={mic.armed} disabled={(!canCapture && !mic.armed) || Boolean(recap)}
+              label={mic.armed ? 'Mic on' : enablingMic ? 'Enabling mic' : 'Mic off'}
+              aria-pressed={mic.armed} disabled={enablingMic || (!canCapture && !mic.armed) || Boolean(recap)}
               onClick={() => void mic.toggle()} />
             <LessonDockButton icon={sound ? Volume2 : VolumeX} label={sound ? 'Sound' : 'Sound off'} aria-pressed={sound}
               disabled={Boolean(recap) || (!sound && capturing)}
@@ -153,10 +158,11 @@ function LessonRoom({ tutor, level, back }: { tutor: Tutor; level: LevelId; back
                 <button
                   type="button"
                   className={`lesson-push${holding ? ' is-recording' : ''}`}
-                  disabled={!holding && (!mic.armed || !ready || mic.status === 'finishing')}
+                  disabled={enablingMic || session.roomExpired || (mic.armed && !holding && (!ready || mic.status === 'finishing'))}
+                  onClick={() => { if (!mic.armed && !enablingMic) void mic.toggle(); }}
                   onContextMenu={(event) => event.preventDefault()}
                   onPointerDown={(event) => {
-                    if (!event.isPrimary || event.button !== 0 || !ready) return;
+                    if (!mic.armed || !event.isPrimary || event.button !== 0 || !ready) return;
                     event.currentTarget.setPointerCapture(event.pointerId);
                     void mic.start();
                   }}
@@ -164,17 +170,21 @@ function LessonRoom({ tutor, level, back }: { tutor: Tutor; level: LevelId; back
                   onPointerCancel={mic.cancelHold}
                   onLostPointerCapture={() => { if (holding) mic.finish(); }}
                   onKeyDown={(event) => {
-                    if (event.key !== ' ' && event.key !== 'Enter') return;
+                    if (!mic.armed || (event.key !== ' ' && event.key !== 'Enter')) return;
                     event.preventDefault();
                     if (!event.repeat && ready) void mic.start();
                   }}
                   onKeyUp={(event) => {
-                    if (event.key !== ' ' && event.key !== 'Enter') return;
+                    if (!mic.armed || (event.key !== ' ' && event.key !== 'Enter')) return;
                     event.preventDefault();
                     mic.finish();
                   }}
                   onBlur={mic.cancelHold}
-                ><Mic size={18} aria-hidden="true" />{mic.status === 'starting' ? 'Opening microphone…' : holding ? 'Release to send' : 'Push to speak'}</button>
+                >
+                  <Mic size={18} aria-hidden="true" />
+                  {enablingMic ? 'Enabling microphone…' : !mic.armed ? 'Enable microphone'
+                    : mic.status === 'starting' ? 'Opening microphone…' : holding ? 'Release to send' : 'Push to speak'}
+                </button>
               )}
               {mic.status === 'recording' && (
                 <meter className="lesson-input-level" min={0} max={1} value={Math.min(mic.inputLevel * 6, 1)}
@@ -185,7 +195,6 @@ function LessonRoom({ tutor, level, back }: { tutor: Tutor; level: LevelId; back
                   <Play size={15} aria-hidden="true" /> {tutorAudio.status === 'blocked' ? 'Play tutor audio' : 'Retry tutor audio'}
                 </button>
               )}
-              {canCapture && !mic.armed && !message && <small>Turn on your mic to speak.</small>}
               {canCapture && mic.armed && (speaking || loadingAudio) && !message && <small>Speak when Jiwon finishes.</small>}
               {message && <p className="lesson-error" role="alert">{message}</p>}
               {session.error && (!view || session.failedAction) && (
@@ -204,7 +213,7 @@ function LessonRoom({ tutor, level, back }: { tutor: Tutor; level: LevelId; back
         </section>
 
         <aside id="lesson-goals-card" className={`lesson-goals-rail${visiblePanel === 'goals' ? ' is-expanded' : ''}`} aria-label="Lesson progress">
-          {challenge ? <ChallengePanel challenge={challenge} textFallback={textFallback} tutorId={tutor.id}
+          {challenge ? <ChallengePanel challenge={challenge} tutorId={tutor.id}
             canSkip={ready && !capturing} onSkip={session.skipChallengeTurn} onBack={() => {
             tutorAudio.stop();
             session.backToLessonRecap();
@@ -212,7 +221,6 @@ function LessonRoom({ tutor, level, back }: { tutor: Tutor; level: LevelId; back
           <h2>{recap || finished ? 'Lesson recap' : 'Speaking goals'}</h2>
           {agenda && <>
             <p className="lesson-count" aria-live="polite">{progress.completed.length} of {agenda.goals.length} completed</p>
-            <progress value={progress.completed.length} max={agenda.goals.length} aria-label="Speaking goals completed" />
             <ol className="lesson-goals">
               {agenda.goals.map((goal, index) => {
                 const complete = progress.completed.some((item) => item.goal === goal.id);
@@ -232,9 +240,6 @@ function LessonRoom({ tutor, level, back }: { tutor: Tutor; level: LevelId; back
           {(recap || finished) ? (
             <div className="lesson-next">
               {finished && !recap && <p>Keep talking with Jiwon about Korean.</p>}
-              {finished && !recap && textFallback && reply && (
-                <div className="lesson-text-fallback"><TutorCaption reply={reply} /></div>
-              )}
               <div className="lesson-recap-actions">
                 {finished && !recap && !session.challenge && (
                   <button type="button" className="lesson-secondary" disabled={capturing || !ready}
@@ -252,21 +257,12 @@ function LessonRoom({ tutor, level, back }: { tutor: Tutor; level: LevelId; back
             </div>
           ) : activeGoal && (
             <div className="lesson-next">
-              {!view?.discussing && <p><KoreanReading text={reply?.prompt || activePrompt || ''} /></p>}
-              {textFallback && reply && (
-                <div className="lesson-text-fallback">
-                  <TutorCaption reply={reply} />
-                </div>
-              )}
               {view?.discussing ? (
                 <button type="button" className="lesson-secondary" disabled={!ready || capturing}
                   onClick={session.resumeLesson}>Resume speaking goal</button>
               ) : (
-                <>
-                  <small>You can also ask Jiwon how to say something or where to start with Hangul.</small>
-                  <button type="button" className="lesson-secondary" disabled={!ready || capturing}
-                    onClick={() => session.submit()}><CircleHelp size={16} aria-hidden="true" /> Need a hint?</button>
-                </>
+                <button type="button" className="lesson-secondary" disabled={!ready || capturing}
+                  onClick={() => session.submit()}><CircleHelp size={16} aria-hidden="true" /> Need a hint?</button>
               )}
             </div>
           )}
@@ -289,9 +285,8 @@ function LessonRoom({ tutor, level, back }: { tutor: Tutor; level: LevelId; back
   );
 }
 
-function ChallengePanel({ challenge, textFallback, tutorId, canSkip, onSkip, onBack }: {
+function ChallengePanel({ challenge, tutorId, canSkip, onSkip, onBack }: {
   challenge: Exclude<ChallengeView, { status: 'ended' }>;
-  textFallback: boolean;
   tutorId: string;
   canSkip: boolean;
   onSkip: () => void;
@@ -302,11 +297,6 @@ function ChallengePanel({ challenge, textFallback, tutorId, canSkip, onSkip, onB
     <section className="lesson-agenda" aria-label={complete ? 'Challenge results' : 'Speaking challenge'}>
       <h2>{complete ? 'Challenge results' : 'Speaking challenge'}</h2>
       {!complete && <p className="lesson-count" aria-live="polite">Turn {challenge.turn} of 2</p>}
-      {textFallback && (
-        <div className="lesson-text-fallback">
-          <TutorCaption reply={challenge.reply} />
-        </div>
-      )}
       {!complete && challenge.canSkip && (
         <div className="lesson-next">
           <p>Try this prompt again, or move on and review it afterwards.</p>

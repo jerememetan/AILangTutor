@@ -117,17 +117,6 @@
 .korean-reading { display: inline-grid; grid-template-rows: auto auto; justify-items: center; vertical-align: baseline; white-space: nowrap; line-height: 1.4; font-weight: 600; margin-block: 3px; }
 .korean-reading-guide { display: block; color: #d5dfff; font-size: 12px; font-weight: 400; line-height: 1.5; letter-spacing: 0.015em; }
 .lesson-captions .korean-reading { font-size: 18px; }
-.lesson-transcript {
-  margin: 0;
-  padding: 9px 19px;
-  border-bottom: 1px solid var(--room-line);
-  color: var(--room-muted);
-  font-size: 13px;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
-.lesson-transcript strong { margin-inline-end: 5px; color: var(--room-ink); }
-
 .lesson-dock, .lesson-turn {
   display: flex;
   justify-content: center;
@@ -188,7 +177,6 @@
 .lesson-agenda { padding: clamp(17px, 2.4vw, 27px); }
 .lesson-agenda h2 { margin: 0 0 9px; font: 700 22px/1.15 Manrope, sans-serif; }
 .lesson-count { color: var(--room-muted); margin: 0 0 6px; font-size: 13px; }
-.lesson-agenda progress { width: 100%; height: 7px; accent-color: #829eff; }
 .lesson-goals { padding: 0; margin: 16px 0; display: grid; gap: 8px; list-style: none; }
 .lesson-goals li {
   min-height: 50px;
@@ -216,7 +204,6 @@
 .lesson-goal-complete .lesson-goal-marker { color: #cdf5de; background: #285343; }
 .lesson-goals small { display: block; color: var(--room-muted); margin-top: 4px; }
 .lesson-next p { margin: 0 0 10px; font-size: 14px; line-height: 1.5; }
-.lesson-text-fallback { color: var(--room-muted); }
 .lesson-recap-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .lesson-challenge-results p { margin: 6px 0 0; }
 .lesson-preview h1 { color: inherit; }
