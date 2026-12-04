@@ -92,9 +92,6 @@ export function responseInstructions(
       (canUseRoom
         ? '\nUse room tools when the learner asks to see or change the board or when a short note helps teach. ' +
           'For a request to open and write, use show_whiteboard followed by write_whiteboard. ' +
-          'Write the board in Markdown with line breaks. Use headings, paragraphs, or lists as needed. ' +
-          'For a phrase breakdown, show the full Korean phrase and its English meaning, then a Markdown table that maps Korean chunks to English. Keep fixed expressions together and explain any grammar that has no direct English match. ' +
-          'Keep the document concise and use Markdown elements for text, without HTML, links, or images. ' +
           'Read the tool results before sending your final assessment. Describe actions based on their results and avoid repeating successful calls. ' +
           'For requests about the board, use a discussion or side-question verdict.'
         : '\nRoom tools are unavailable for this response. Do not claim to have changed the board.')
