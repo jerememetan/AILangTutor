@@ -1,7 +1,8 @@
-import { lazy, Suspense, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { Link, useOutletContext, useSearchParams } from 'react-router';
-import { ArrowLeft, Captions, Check, CircleHelp, Mic, MicOff, PhoneOff, Play, Volume2, VolumeX } from 'lucide-react';
+import { ArrowLeft, Captions, Check, CircleHelp, ListChecks, MessageSquare, Mic, MicOff, PhoneOff, Play, Presentation, Volume2, VolumeX } from 'lucide-react';
 import ChatHistoryPanel from '../components/ChatHistoryPanel';
+import LessonDock, { LessonDockButton } from '../components/LessonDock';
 import TutorAvatar from '../components/TutorAvatar';
 import { getLevel } from '../data/levels';
 import type { Tutor } from '../data/tutors';
@@ -14,6 +15,7 @@ import TutorCaption from '../lesson/TutorCaption';
 import KoreanReading from '../lesson/KoreanReading';
 import '../components/TutorStage.css';
 import './LessonPage.css';
+import './LessonRoom.css';
 
 const WhiteboardNotes = lazy(() => import('../components/WhiteboardNotes'));
 
@@ -40,10 +42,14 @@ function LessonRoom({ tutor, level, back }: { tutor: Tutor; level: LevelId; back
   const mic = useLearnerAudio(session.submit);
   const [captions, setCaptions] = useState(true);
   const [sound, setSound] = useState(true);
+  const [visiblePanel, setVisiblePanel] = useState<'goals' | 'chat' | null>(null);
   const [lessonAudioBeforeChallenge, setLessonAudioBeforeChallenge] = useState<string>();
   const { view, recap, pending } = session;
   const challenge = session.challengeVisible && session.challenge?.status !== 'ended' ? session.challenge : null;
   const whiteboard = !challenge && !recap ? view?.roomState?.whiteboard : null;
+  const boardOpen = Boolean(whiteboard?.open);
+  const challengeStatus = challenge?.status;
+  const showingRecap = Boolean(recap);
   const activeChallenge = challenge?.status === 'active' ? challenge : null;
   const agenda = view?.agenda;
   const lessonMedia = recap || (session.challenge && view?.audioPath === lessonAudioBeforeChallenge) ? undefined : view;
@@ -56,6 +62,7 @@ function LessonRoom({ tutor, level, back }: { tutor: Tutor; level: LevelId; back
   const activePrompt = agenda?.goals.find((goal) => goal.id === activeGoal)?.practice;
   const holding = mic.status === 'starting' || mic.status === 'recording';
   const capturing = holding || mic.status === 'finishing';
+  const boardControlDisabled = pending || capturing || Boolean(session.failedAction) || session.roomExpired;
   const ready = canCapture && !recap && !pending && !session.failedAction && !session.roomExpired && !speaking && !loadingAudio;
   const progress: Recap = recap ?? view ?? { completed: [], helpByGoal: {} };
   const finished = Boolean(view && !activeGoal);
@@ -65,19 +72,12 @@ function LessonRoom({ tutor, level, back }: { tutor: Tutor; level: LevelId; back
   const textFallback = !captions && (!sound || tutorAudio.status === 'blocked' || tutorAudio.status === 'error');
   const retryLabel = session.failedAction === 'challenge-start' ? 'Retry challenge setup'
     : session.failedAction === 'challenge-end' ? 'Retry closing challenge'
-    : session.failedAction === 'whiteboard-close' ? 'Retry closing whiteboard'
+    : session.failedAction === 'whiteboard' ? 'Retry whiteboard'
     : session.failedAction ? 'Retry turn' : 'Retry lesson setup';
-  const state = recap ? 'Lesson ended'
-    : session.roomExpired ? 'Lesson unavailable'
-    : speaking ? 'Jiwon is speaking'
-    : holding ? mic.status === 'starting' ? 'Opening microphone…' : 'Recording · release to send'
-    : pending && session.challenge?.status === 'ended' ? 'Closing the challenge…'
-    : pending || mic.status === 'finishing' ? 'Processing your turn…'
-    : loadingAudio ? 'Preparing Jiwon’s audio…'
-    : activeChallenge ? 'Your turn'
-    : challenge?.status === 'complete' ? 'Challenge results'
-    : view?.discussing || finished ? 'Ask Jiwon about Korean'
-    : view ? 'Your turn' : session.error ? 'Lesson unavailable' : 'Planning your lesson…';
+  useEffect(() => {
+    if (challengeStatus || showingRecap) setVisiblePanel('goals');
+    else if (boardOpen) setVisiblePanel(null);
+  }, [boardOpen, challengeStatus, showingRecap]);
 
   function end() {
     tutorAudio.stop();
@@ -91,7 +91,10 @@ function LessonRoom({ tutor, level, back }: { tutor: Tutor; level: LevelId; back
   }
 
   return (
-    <main className="lesson-room">
+    <main className="lesson-room lesson-immersive">
+      <div className="lesson-video">
+        <div className="lesson-avatar"><TutorAvatar tutor={tutor} large mouth={tutorAudio.mouth} /></div>
+      </div>
       <div className="lesson-heading">
         <Link className="lesson-back" to={back} onClick={(event) => {
           if (!recap && (capturing || pending || progress.completed.length > 0) &&
@@ -101,19 +104,22 @@ function LessonRoom({ tutor, level, back }: { tutor: Tutor; level: LevelId; back
         <span>{tutor.language}</span>
       </div>
 
+      <div className="lesson-panel-switch" role="group" aria-label="Lesson panels">
+        <button type="button" aria-expanded={visiblePanel === 'goals'} aria-controls="lesson-goals-card"
+          onClick={() => setVisiblePanel((panel) => panel === 'goals' ? null : 'goals')}>
+          <ListChecks size={16} aria-hidden="true" /> {challenge ? 'Challenge' : recap ? 'Recap' : 'Goals'}
+        </button>
+        <button type="button" aria-expanded={visiblePanel === 'chat'} aria-controls="lesson-chat-card"
+          onClick={() => setVisiblePanel((panel) => panel === 'chat' ? null : 'chat')}>
+          <MessageSquare size={16} aria-hidden="true" /> Chat
+        </button>
+      </div>
+
       <div className="lesson-layout">
         <section className="lesson-call" aria-label="Tutor call">
-          <div className="lesson-video">
-            <div className="lesson-avatar"><TutorAvatar tutor={tutor} large mouth={tutorAudio.mouth} /></div>
-            <p className="lesson-name">{tutor.name}</p>
-            <div className="lesson-media-state" role="status">{state}</div>
+          <div className="lesson-stage-status">
+            <strong>{tutor.name}</strong>
           </div>
-          {whiteboard?.open && (
-            <Suspense fallback={<p className="lesson-board-notes" role="status">Loading whiteboard…</p>}>
-              <WhiteboardNotes notes={whiteboard.notes} onClose={session.closeWhiteboard}
-                disabled={pending || capturing || Boolean(session.failedAction) || session.roomExpired} />
-            </Suspense>
-          )}
           {captions && reply && !recap && (
             <div className="lesson-captions" aria-label="Tutor captions">
               <TutorCaption reply={reply} />
@@ -126,26 +132,22 @@ function LessonRoom({ tutor, level, back }: { tutor: Tutor; level: LevelId; back
                 : <span>Couldn’t transcribe that clearly</span>}
             </p>
           )}
-          <div className="lesson-dock">
-            <button type="button" className="lesson-control" aria-pressed={mic.armed}
-              disabled={(!canCapture && !mic.armed) || Boolean(recap)} onClick={() => void mic.toggle()}>
-              {mic.armed ? <Mic size={19} /> : <MicOff size={19} />}
-              <span>{mic.armed ? 'Mic on' : mic.status === 'permission' ? 'Opening…' : 'Mic off'}</span>
-            </button>
-            <button type="button" className="lesson-control" aria-pressed={sound}
+          <LessonDock>
+            <LessonDockButton icon={mic.armed ? Mic : MicOff}
+              label={mic.armed ? 'Mic on' : mic.status === 'permission' ? 'Opening…' : 'Mic off'}
+              aria-pressed={mic.armed} disabled={(!canCapture && !mic.armed) || Boolean(recap)}
+              onClick={() => void mic.toggle()} />
+            <LessonDockButton icon={sound ? Volume2 : VolumeX} label={sound ? 'Sound' : 'Sound off'} aria-pressed={sound}
               disabled={Boolean(recap) || (!sound && capturing)}
-              onClick={() => { if (sound) tutorAudio.stop(); setSound(!sound); }}>
-              {sound ? <Volume2 size={19} /> : <VolumeX size={19} />}
-              <span>{sound ? 'Sound' : 'Sound off'}</span>
-            </button>
-            <button type="button" className="lesson-control" aria-pressed={captions}
-              onClick={() => setCaptions(!captions)}>
-              <Captions size={19} /><span>Captions</span>
-            </button>
-            <button type="button" className="lesson-control lesson-end" disabled={Boolean(recap)} onClick={end}>
-              <PhoneOff size={19} /><span>{activeChallenge ? 'End challenge' : 'End lesson'}</span>
-            </button>
-          </div>
+              onClick={() => { if (sound) tutorAudio.stop(); setSound(!sound); }} />
+            <LessonDockButton icon={Captions} label="Captions" aria-pressed={captions} onClick={() => setCaptions(!captions)} />
+            {whiteboard && (
+              <LessonDockButton icon={Presentation} label="Whiteboard" aria-expanded={boardOpen}
+                disabled={boardControlDisabled} onClick={() => session.setWhiteboardOpen(!boardOpen)} />
+            )}
+            <LessonDockButton icon={PhoneOff} label={activeChallenge ? 'End challenge' : 'End lesson'}
+              disabled={Boolean(recap)} onClick={end} danger />
+          </LessonDock>
           {!recap && (
             <div className="lesson-turn">
               {canCapture && (
@@ -202,7 +204,7 @@ function LessonRoom({ tutor, level, back }: { tutor: Tutor; level: LevelId; back
           )}
         </section>
 
-        <aside className="lesson-sidebar" aria-label="Lesson goals and chat history">
+        <aside id="lesson-goals-card" className={`lesson-goals-rail${visiblePanel === 'goals' ? ' is-expanded' : ''}`} aria-label="Lesson progress">
           {challenge ? <ChallengePanel challenge={challenge} textFallback={textFallback} tutorId={tutor.id}
             canSkip={ready && !capturing} onSkip={session.skipChallengeTurn} onBack={() => {
             tutorAudio.stop();
@@ -270,7 +272,18 @@ function LessonRoom({ tutor, level, back }: { tutor: Tutor; level: LevelId; back
             </div>
           )}
           </section>}
-          <ChatHistoryPanel tutorName={tutor.name} messages={session.messages} />
+        </aside>
+
+        <aside className={`lesson-notes-rail${visiblePanel === 'chat' ? ' is-expanded' : ''}`} aria-label="Whiteboard and conversation">
+          {whiteboard?.open && (
+            <Suspense fallback={<p className="lesson-board-notes" role="status">Loading whiteboard…</p>}>
+              <WhiteboardNotes notes={whiteboard.notes} onClose={() => session.setWhiteboardOpen(false)}
+                disabled={boardControlDisabled} />
+            </Suspense>
+          )}
+          <div id="lesson-chat-card" className="lesson-chat-card">
+            <ChatHistoryPanel tutorName={tutor.name} messages={session.messages} />
+          </div>
         </aside>
       </div>
     </main>

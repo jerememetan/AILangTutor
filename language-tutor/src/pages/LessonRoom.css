@@ -1,0 +1,297 @@
+.app-shell:has(.lesson-immersive) .topbar { display: none; }
+
+.lesson-immersive {
+  --lesson-edge: clamp(16px, 2.6vw, 44px);
+  --lesson-panel: #151a2be8;
+  --lesson-rail-height: calc(100svh - 115px);
+  --room-line: #c6ccf032;
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  min-height: 100svh;
+  padding: max(20px, env(safe-area-inset-top)) var(--lesson-edge) max(20px, env(safe-area-inset-bottom));
+  background: #0d1020;
+}
+
+.lesson-immersive .lesson-video {
+  position: fixed;
+  z-index: -1;
+  inset: 0;
+  height: 100%;
+  overflow: hidden;
+  background:
+    radial-gradient(ellipse at 50% 38%, #656598 0%, #3b3b62 26%, transparent 66%),
+    radial-gradient(ellipse at 72% 33%, #253a54 0%, transparent 48%),
+    #151a30;
+}
+
+.lesson-immersive .lesson-video::after {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, #1014268f, transparent 22%, transparent 54%, #0c1023cc 84%, #0c1023);
+  content: '';
+  pointer-events: none;
+}
+
+.lesson-immersive .lesson-avatar {
+  inset-block: 7svh 9svh;
+  height: auto;
+}
+
+.lesson-immersive .lesson-heading {
+  width: 100%;
+  max-width: none;
+  margin-bottom: clamp(18px, 3vh, 34px);
+}
+
+.lesson-immersive .lesson-heading h1 {
+  font-size: clamp(20px, 2.4vw, 33px);
+  text-wrap: balance;
+}
+
+.lesson-immersive .lesson-back,
+.lesson-immersive .lesson-heading > span,
+.lesson-panel-switch button {
+  border: 1px solid var(--room-line);
+  border-radius: 999px;
+  background: #181e34c9;
+  color: var(--room-ink);
+}
+
+.lesson-immersive .lesson-back { padding-inline: 12px; }
+.lesson-immersive .lesson-heading > span { padding: 7px 13px; font-weight: 700; }
+
+.lesson-immersive .lesson-layout {
+  flex: 1;
+  width: 100%;
+  max-width: none;
+  grid-template-columns: clamp(216px, 19vw, 308px) minmax(0, 1fr) clamp(244px, 23vw, 368px);
+  grid-template-areas: 'goals call notes';
+  gap: clamp(16px, 2vw, 30px);
+}
+
+.lesson-immersive .lesson-call {
+  grid-area: call;
+  align-self: end;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.lesson-stage-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: #101428cc;
+  font-size: .75rem;
+  text-align: center;
+}
+
+.lesson-stage-status strong { flex-shrink: 0; }
+.lesson-stage-status span { border-inline-start: 1px solid #c6ccf059; padding-inline-start: 10px; color: #d4dbf3; }
+
+.lesson-immersive .lesson-captions {
+  width: min(100%, 630px);
+  min-height: 0;
+  max-height: 22svh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 10px 15px;
+  border: 1px solid #d2d9ff29;
+  border-radius: 13px;
+  background: #0d1124dc;
+  box-shadow: 0 7px 20px #080b1c38;
+}
+
+.lesson-immersive .lesson-caption-text { line-height: 1.65; }
+.lesson-immersive .lesson-transcript {
+  width: min(100%, 630px);
+  max-height: 15svh;
+  overflow-y: auto;
+  padding: 0 10px 1px;
+  border: 0;
+  text-align: center;
+  color: #c3ccea;
+}
+
+.lesson-immersive .lesson-turn {
+  width: 100%;
+  gap: 7px;
+  padding: 0;
+}
+
+.lesson-immersive .lesson-turn small { color: #dae0f7; font-size: .75rem; }
+.lesson-immersive .lesson-push {
+  min-height: 42px;
+  border-color: #b7b1ff;
+  border-radius: 999px;
+  color: #171433;
+  background: #beb8ff;
+  box-shadow: 0 7px 22px #7560e440;
+}
+.lesson-immersive .lesson-push.is-recording { border-color: #f6acba; color: #39101b; background: #f6acba; }
+.lesson-immersive .lesson-push:not(:disabled):hover { background: #d5ceff; }
+.lesson-immersive .lesson-push.is-recording:not(:disabled):hover { background: #ffc0cd; }
+
+.lesson-goals-rail { grid-area: goals; min-width: 0; }
+.lesson-notes-rail {
+  grid-area: notes;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  max-height: var(--lesson-rail-height);
+}
+.lesson-chat-card { display: flex; flex: 0 1 auto; flex-direction: column; min-width: 0; min-height: 0; }
+
+.lesson-immersive :is(.lesson-agenda, .lesson-history) {
+  border-color: #afb7e43b;
+  border-radius: 18px;
+  background: var(--lesson-panel);
+  box-shadow: 0 18px 42px #090d2147;
+  backdrop-filter: blur(15px);
+}
+
+.lesson-immersive .lesson-agenda {
+  max-height: var(--lesson-rail-height);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: clamp(16px, 1.6vw, 23px);
+}
+
+.lesson-immersive .lesson-next > small {
+  display: block;
+  margin-bottom: 10px;
+  color: var(--room-muted);
+}
+
+.lesson-immersive .lesson-history { min-height: 0; padding: clamp(16px, 1.6vw, 23px); }
+.lesson-immersive .lesson-history-body { min-height: 0; max-height: min(41svh, 360px); }
+.lesson-immersive .lesson-history-empty { background: #13182a; }
+.lesson-immersive .lesson-goals li[aria-current] { border-color: #ac9ffa; background: #7965c233; }
+.lesson-immersive .lesson-agenda progress { accent-color: #b9acff; }
+.lesson-panel-switch { display: none; }
+
+.lesson-board-notes {
+  flex-shrink: 0;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid #e0dff4;
+  border-radius: 18px;
+  color: #292842;
+  background: #fffdfa;
+  box-shadow: 0 18px 44px #090d215e;
+}
+
+p.lesson-board-notes { margin: 0; padding: 15px 16px; }
+
+.lesson-board-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px 10px 16px;
+  border-bottom: 1px solid #e7e2f6;
+  color: #4d4380;
+  background: #f3efff;
+}
+
+.lesson-board-title { display: flex; align-items: center; gap: 8px; }
+.lesson-board-title svg { flex-shrink: 0; }
+.lesson-board-title h2 { margin: 0; font: 800 .95rem/1.25 Manrope, sans-serif; }
+.lesson-board-header button {
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+}
+.lesson-board-header button:not(:disabled):hover { border-color: #ded5fa; background: #eae4fc; }
+
+.lesson-board-markdown {
+  max-height: min(38svh, 340px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 15px 16px;
+  overflow-wrap: anywhere;
+  font-size: .95rem;
+  line-height: 1.55;
+}
+
+.lesson-board-markdown > :first-child { margin-block-start: 0; }
+.lesson-board-markdown > :last-child { margin-block-end: 0; }
+.lesson-board-markdown :is(h1, h2, h3, h4, h5, h6) {
+  margin-block: .8em .3em;
+  color: inherit;
+  font: 800 1.1em/1.3 Manrope, sans-serif;
+  letter-spacing: normal;
+}
+.lesson-board-markdown :is(p, ul, ol, pre, blockquote, table) { margin-block: .55em; }
+.lesson-board-markdown :is(ul, ol) { padding-inline-start: 1.45em; }
+.lesson-board-markdown blockquote { margin-inline: 0; padding-inline-start: .7em; border-inline-start: 2px solid #b8a8e6; }
+.lesson-board-markdown pre { overflow: auto; padding: 8px; background: #efedf8; }
+.lesson-board-markdown table { width: 100%; border-collapse: collapse; font-size: .9em; }
+.lesson-board-markdown :is(th, td) { padding: 6px 8px; border: 1px solid #e4def1; text-align: start; vertical-align: top; }
+.lesson-board-markdown th { background: #f3efff; }
+.lesson-board-empty { color: #686176; }
+
+@media (max-width: 1020px) {
+  .lesson-immersive { --lesson-rail-height: min(65svh, 470px); }
+  .lesson-immersive .lesson-heading { margin-bottom: 12px; }
+  .lesson-immersive .lesson-layout { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'call'; }
+  .lesson-panel-switch {
+    z-index: 3;
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .lesson-panel-switch button {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 38px;
+    padding-inline: 11px;
+    font-size: .8rem;
+    font-weight: 700;
+  }
+  .lesson-panel-switch button[aria-expanded='true'] { background: #514981; }
+  .lesson-immersive .lesson-layout { position: relative; }
+  :is(.lesson-goals-rail, .lesson-notes-rail) {
+    position: absolute;
+    top: 0;
+    width: min(100%, 385px);
+  }
+  .lesson-goals-rail { z-index: 3; left: 0; display: none; }
+  .lesson-notes-rail { z-index: 2; right: 0; overflow-y: auto; overscroll-behavior: contain; }
+  .lesson-goals-rail.is-expanded { display: block; }
+  .lesson-notes-rail.is-expanded { z-index: 4; }
+  .lesson-notes-rail .lesson-chat-card { display: none; }
+  .lesson-notes-rail.is-expanded .lesson-chat-card { display: block; }
+  .lesson-immersive .lesson-history-body { max-height: 36svh; }
+}
+
+@media (max-width: 520px) {
+  .lesson-immersive { padding-top: max(12px, env(safe-area-inset-top)); }
+  .lesson-immersive .lesson-heading { grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; }
+  .lesson-immersive .lesson-heading > span { padding: 5px 8px; font-size: .7rem; }
+  .lesson-immersive .lesson-back { min-height: 33px; gap: 4px; padding-inline: 7px; font-size: .75rem; }
+  .lesson-immersive .lesson-back svg { width: 15px; height: 15px; }
+  .lesson-immersive .lesson-heading h1 { font-size: clamp(16px, 4.3vw, 22px); }
+  .lesson-immersive .lesson-avatar { inset-block: 12svh 14svh; }
+  .lesson-immersive .lesson-call { gap: 7px; }
+  .lesson-immersive .lesson-caption-text { font-size: .85rem; }
+  .lesson-board-markdown { max-height: 31svh; }
+}
