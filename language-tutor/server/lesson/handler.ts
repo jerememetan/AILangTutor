@@ -473,7 +473,7 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
           };
           roomTurn = createRoomTurn(session.roomState, goal ?? null);
           const { transcript, result } = await session.room.evaluate(bytes, context, roomTurn);
-          const assessment = roomTurn.usedTools && result?.verdict === 'demonstrated'
+          const assessment = roomTurn.changedBoard && result?.verdict === 'demonstrated'
             ? { ...result, verdict: 'discussion' as const, evidence: null }
             : result;
           turn = { id, goal: goal?.id ?? null, kind, transcript, result: assessment };

@@ -331,6 +331,49 @@ test('Inworld gets results for distinct room tools and the latest state after th
   assert.equal((await say(clips.greeting)).activeGoal, 'goal-2');
 });
 
+test('reading the whiteboard does not discard a demonstrated answer', async () => {
+  const handler = createLessonHandler(fixtureProvider(() => ({
+    async evaluate(_audio, _context, roomTurn) {
+      assert.equal(roomTurn?.execute('get_room_state', '{}').ok, true);
+      return { transcript: clips.greeting, result: demonstrated(clips.greeting) };
+    },
+  })), fixtureVoice);
+  const session = await enter(handler);
+  const response = await handler(turn(session, 'goal-1', clips.greeting));
+  assert.equal(response.status, 200);
+  const view = await response.json() as SessionView;
+  assert.equal(view.activeGoal, 'goal-2');
+  assert.equal(view.completed[0]?.quote, clips.greeting);
+});
+
+test('a whiteboard example hidden throughout a learner-facing turn does not require recall', async () => {
+  const markdown = `## Polite greeting\n\n**${clips.greeting}**`;
+  const request = 'Save a greeting for later and keep the board closed.';
+  const handler = createLessonHandler(fixtureProvider(() => ({
+    async evaluate(audio, context, roomTurn) {
+      const transcript = new TextDecoder().decode(audio).replace(/\0+$/, '').trim();
+      if (transcript !== request) return lessonRoom.evaluate(audio, context);
+      assert.equal(roomTurn?.execute('show_whiteboard', '{}').ok, true);
+      assert.equal(roomTurn?.execute('write_whiteboard', JSON.stringify({ markdown, modelsActiveGoal: true })).ok, true);
+      assert.equal(roomTurn?.execute('hide_whiteboard', '{}').ok, true);
+      return {
+        transcript,
+        result: { verdict: 'discussion', evidence: null, english: "I've saved the note for later.", korean: null, gaveExample: false },
+      };
+    },
+  })), fixtureVoice);
+  const session = await enter(handler);
+  const saved = await handler(turn(session, 'goal-1', request));
+  assert.equal(saved.status, 200);
+  const view = await saved.json() as SessionView;
+  assert.deepEqual(view.roomState.whiteboard, { open: false, notes: { markdown } });
+  assert.equal(view.helpByGoal['goal-1'], undefined);
+
+  const answer = await handler(turn(session, 'goal-1', clips.greeting));
+  assert.equal(answer.status, 200);
+  assert.equal((await answer.json() as SessionView).activeGoal, 'goal-2');
+});
+
 test('failed turns discard board edits and a learner close cannot race a speaking turn', async () => {
   let failTurn!: () => void;
   let toolsRan!: () => void;

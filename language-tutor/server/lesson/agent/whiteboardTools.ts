@@ -28,7 +28,9 @@ const definitions = {
   show_whiteboard: {
     description: 'Open the whiteboard and show its saved notes, if any.',
     parameters: noArguments,
-    run: (state) => ({ state: { ...state, whiteboard: { ...state.whiteboard, open: true } } }),
+    run: (state) => ({
+      state: state.whiteboard.open ? state : { ...state, whiteboard: { ...state.whiteboard, open: true } },
+    }),
   },
   write_whiteboard: {
     description: 'Replace the Markdown document on an open whiteboard. Open it first if it is closed.',
@@ -89,23 +91,12 @@ const containsAnswer = (notes: BoardNotes, answer: string | null) => answer !== 
 // state along with the assessment, so a failed or retried turn cannot leak edits.
 export function createRoomTurn(initial: LessonRoomState, goal: LessonGoal | null) {
   let state = initial;
-  let usedTools = false;
-  let showedGoalExample = false;
-  const visibleNotes = new Set<BoardNotes>();
-
-  function recordVisibleNotes() {
-    if (!goal || !state.whiteboard.open || !state.whiteboard.notes) return;
-    visibleNotes.add(state.whiteboard.notes);
-    showedGoalExample ||= state.exampleFor === goal.id || containsAnswer(state.whiteboard.notes, goal.example);
-  }
-  recordVisibleNotes();
 
   const snapshot = (): RoomState => ({ whiteboard: state.whiteboard });
   const success = () => ({ ok: true as const, roomState: snapshot() });
   const failure = (error: string) => ({ ok: false as const, error, roomState: snapshot() });
 
   function execute(name: string, json: string) {
-    usedTools = true;
     let args: Record<string, unknown>;
     try {
       const parsed: unknown = JSON.parse(json || '{}');
@@ -120,17 +111,24 @@ export function createRoomTurn(initial: LessonRoomState, goal: LessonGoal | null
     const result = tool.run(state, args, goal);
     if ('error' in result) return failure(result.error);
     state = result.state;
-    recordVisibleNotes();
     return success();
+  }
+
+  function showsExample(room: LessonRoomState, evidence: string | null) {
+    const { open, notes } = room.whiteboard;
+    return Boolean(goal && open && notes && (
+      room.exampleFor === goal.id || containsAnswer(notes, goal.example) || containsAnswer(notes, evidence)
+    ));
   }
 
   return {
     snapshot,
     execute,
     get state() { return state; },
-    get usedTools() { return usedTools; },
+    get changedBoard() { return state !== initial; },
     showedExample(evidence: string | null) {
-      return showedGoalExample || [...visibleNotes].some((notes) => containsAnswer(notes, evidence));
+      // The browser only sees the board before and after the turn.
+      return showsExample(initial, evidence) || showsExample(state, evidence);
     },
   };
 }

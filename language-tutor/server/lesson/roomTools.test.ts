@@ -39,7 +39,8 @@ test('an open note with the active goal answer counts as help despite punctuatio
     markdown: '## Polite greeting\n\n**안녕하세요** means hello.', modelsActiveGoal: false,
   }));
   assert.equal(room.showedExample(null), true);
-  room.execute('hide_whiteboard', '{}');
-  assert.equal(room.showedExample(null), true);
-  assert.equal(createRoomTurn(room.state, goal).showedExample(null), false);
+  const nextTurn = createRoomTurn(room.state, goal);
+  nextTurn.execute('hide_whiteboard', '{}');
+  assert.equal(nextTurn.showedExample(null), true);
+  assert.equal(createRoomTurn(nextTurn.state, goal).showedExample(null), false);
 });
