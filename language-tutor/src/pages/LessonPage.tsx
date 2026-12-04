@@ -1,9 +1,8 @@
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { Link, useOutletContext, useSearchParams } from 'react-router';
 import { ArrowLeft, Captions, Check, CircleHelp, Mic, MicOff, PhoneOff, Play, Volume2, VolumeX } from 'lucide-react';
 import ChatHistoryPanel from '../components/ChatHistoryPanel';
 import TutorAvatar from '../components/TutorAvatar';
-import WhiteboardNotes from '../components/WhiteboardNotes';
 import { getLevel } from '../data/levels';
 import type { Tutor } from '../data/tutors';
 import { koreanTutorId } from '../lesson/lesson-contract';
@@ -15,6 +14,8 @@ import TutorCaption from '../lesson/TutorCaption';
 import KoreanReading from '../lesson/KoreanReading';
 import '../components/TutorStage.css';
 import './LessonPage.css';
+
+const WhiteboardNotes = lazy(() => import('../components/WhiteboardNotes'));
 
 export default function LessonPage() {
   const tutor = useOutletContext<Tutor>();
@@ -108,8 +109,10 @@ function LessonRoom({ tutor, level, back }: { tutor: Tutor; level: LevelId; back
             <div className="lesson-media-state" role="status">{state}</div>
           </div>
           {whiteboard?.open && (
-            <WhiteboardNotes notes={whiteboard.notes} onClose={session.closeWhiteboard}
-              disabled={pending || capturing || Boolean(session.failedAction) || session.roomExpired} />
+            <Suspense fallback={<p className="lesson-board-notes" role="status">Loading whiteboard…</p>}>
+              <WhiteboardNotes notes={whiteboard.notes} onClose={session.closeWhiteboard}
+                disabled={pending || capturing || Boolean(session.failedAction) || session.roomExpired} />
+            </Suspense>
           )}
           {captions && reply && !recap && (
             <div className="lesson-captions" aria-label="Tutor captions">

@@ -236,7 +236,7 @@ function closeBoardRequest(session: TestSession, cookie = session.cookie) {
 
 test('Inworld gets results for distinct room tools and the latest state after the learner closes the board', async () => {
   const results = new Map<string, { ok: boolean; roomState: SessionView['roomState'] }>();
-  const notes = { text: clips.greeting, translation: 'Hello (polite)', example: '' };
+  const notes = { markdown: ['## Korean greeting', '', '| Korean | English |', '| --- | --- |', `| ${clips.greeting} | Hello (polite) |`].join('\n') };
   const written = { whiteboard: { open: true, notes } };
   const closed = { whiteboard: { open: false, notes } };
   const help = {
@@ -296,7 +296,7 @@ test('Inworld gets results for distinct room tools and the latest state after th
 
   batch = [
     { name: 'show_whiteboard', id: 'open', args: {} },
-    { name: 'write_whiteboard', id: 'write', args: { ...notes, example: null, modelsActiveGoal: false } },
+    { name: 'write_whiteboard', id: 'write', args: { ...notes, modelsActiveGoal: false } },
   ];
   expectedAfter = written;
   const write = await say('Open the board and write a polite Korean greeting with its meaning.', firstId);

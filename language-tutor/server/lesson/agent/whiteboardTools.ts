@@ -12,6 +12,7 @@ export const emptyLessonRoom: LessonRoomState = {
 };
 
 const noArguments = { type: 'object', additionalProperties: false, properties: {} };
+const maxMarkdownLength = 2_000;
 
 type WhiteboardTool = Pick<FunctionTool, 'description' | 'parameters'> & {
   run: (state: LessonRoomState, args: Record<string, unknown>, goal: LessonGoal | null) =>
@@ -30,22 +31,23 @@ const definitions = {
     run: (state) => ({ state: { ...state, whiteboard: { ...state.whiteboard, open: true } } }),
   },
   write_whiteboard: {
-    description: 'Replace the notes on an open whiteboard. Open it first if it is closed.',
+    description: 'Replace the Markdown document on an open whiteboard. Open it first if it is closed.',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        text: { type: 'string', description: 'Short phrase or lesson note, up to 64 characters.' },
-        translation: { type: ['string', 'null'], description: 'Short meaning, up to 92 characters.' },
-        example: { type: ['string', 'null'], description: 'Optional example, up to 84 characters.' },
+        markdown: {
+          type: 'string',
+          description: `A lesson note in Markdown, up to ${maxMarkdownLength} characters. Supports headings, paragraphs, lists and tables.`,
+        },
         modelsActiveGoal: { type: 'boolean', description: 'True if the note or example shows a possible answer to the active speaking goal.' },
       },
-      required: ['text', 'translation', 'example', 'modelsActiveGoal'],
+      required: ['markdown', 'modelsActiveGoal'],
     },
     run(state, args, goal) {
       if (!state.whiteboard.open) return { error: 'Open the whiteboard before writing.' };
       const notes = readNotes(args);
-      if (!notes) return { error: 'Supply a nonempty note, optional translation and example, and modelsActiveGoal.' };
+      if (!notes) return { error: `Supply nonempty Markdown up to ${maxMarkdownLength} characters and modelsActiveGoal.` };
       return {
         state: { whiteboard: { open: true, notes }, exampleFor: args.modelsActiveGoal ? goal?.id ?? null : null },
       };
@@ -63,28 +65,25 @@ export function whiteboardTool(name: keyof typeof definitions): FunctionTool {
   return { type: 'function', name, description, parameters };
 }
 
-const bounded = (value: string, max: number) => Array.from(
-  value.normalize('NFC').replace(/[\p{Cc}\p{Cf}]/gu, ' ').trim().replace(/\s+/gu, ' '),
-).slice(0, max).join('');
-
 function readNotes(args: Record<string, unknown>): BoardNotes | null {
-  const { text, translation, example, modelsActiveGoal } = args;
-  if (Object.keys(args).length !== 4 || typeof text !== 'string' ||
-    (translation !== null && typeof translation !== 'string') ||
-    (example !== null && typeof example !== 'string') ||
-    typeof modelsActiveGoal !== 'boolean') return null;
-  const note = bounded(text, 64);
-  return note ? { text: note, translation: bounded(translation ?? '', 92), example: bounded(example ?? '', 84) } : null;
+  const { markdown, modelsActiveGoal } = args;
+  if (Object.keys(args).length !== 2 || typeof markdown !== 'string' || typeof modelsActiveGoal !== 'boolean') {
+    return null;
+  }
+  const text = markdown.normalize('NFC').replace(/\r\n?/g, '\n').replace(/[\p{Cc}\p{Cf}]/gu,
+    (character) => character === '\n' || character === '\t' ? character : ' ',
+  );
+  return text.trim() && Array.from(text).length <= maxMarkdownLength ? { markdown: text } : null;
 }
 
 export function closeWhiteboard(state: LessonRoomState): LessonRoomState {
   return state.whiteboard.open ? { ...state, whiteboard: { ...state.whiteboard, open: false } } : state;
 }
 
-const boardComparison = (text: string) => text.normalize('NFC').replace(/[\p{P}\s]+/gu, '');
+const boardComparison = (text: string) => text.normalize('NFC').replace(/[\p{P}\s`]+/gu, '');
 
 const containsAnswer = (notes: BoardNotes, answer: string | null) => answer !== null &&
-  [notes.text, notes.translation, notes.example].some((text) => groundedKoreanQuote(boardComparison(text), boardComparison(answer)));
+  groundedKoreanQuote(boardComparison(notes.markdown), boardComparison(answer)) !== null;
 
 // Tool results reflect the working state of this turn. The handler commits that
 // state along with the assessment, so a failed or retried turn cannot leak edits.

@@ -94,10 +94,24 @@
   overflow-wrap: anywhere;
 }
 
-.lesson-board-notes div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; min-width: 0; }
-.lesson-board-label { margin: 0; width: 100%; font-size: .78rem; color: #afd0ba; }
-.lesson-board-notes strong { font-size: 1.15rem; }
-.lesson-board-notes span { font-size: .9rem; }
+.lesson-board-content { flex: 1; min-width: 0; }
+.lesson-board-label { margin: 0 0 6px; font-size: .78rem; color: #afd0ba; }
+.lesson-board-markdown {
+  max-block-size: min(24rem, 48vh);
+  overflow: auto;
+  line-height: 1.55;
+  font-size: .95rem;
+}
+.lesson-board-markdown > :first-child { margin-block-start: 0; }
+.lesson-board-markdown > :last-child { margin-block-end: 0; }
+.lesson-board-markdown :is(h1, h2, h3, h4, h5, h6) { margin-block: .8em .3em; font-size: 1.1em; }
+.lesson-board-markdown :is(p, ul, ol, pre, blockquote, table) { margin-block: .55em; }
+.lesson-board-markdown :is(ul, ol) { padding-inline-start: 1.45em; }
+.lesson-board-markdown blockquote { margin-inline: 0; padding-inline-start: .7em; border-inline-start: 2px solid #6b8575; }
+.lesson-board-markdown pre { overflow: auto; padding: 8px; background: #16201d; }
+.lesson-board-markdown table { width: 100%; min-width: 16rem; border-collapse: collapse; }
+.lesson-board-markdown :is(th, td) { padding: 6px 9px; border: 1px solid #42574b; text-align: start; vertical-align: top; }
+.lesson-board-markdown th { background: #293a31; }
 .lesson-board-notes button {
   flex: none;
   display: grid;
