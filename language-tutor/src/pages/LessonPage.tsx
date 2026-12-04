@@ -101,7 +101,6 @@ function LessonRoom({ tutor, level, back }: { tutor: Tutor; level: LevelId; back
             !window.confirm('Leave this call and return to level selection?')) event.preventDefault();
         }}><ArrowLeft aria-hidden="true" size={17} /> Back</Link>
         <h1>{challenge ? 'Meet your Korean exchange buddy' : agenda?.title ?? 'Korean practice'}</h1>
-        <span>{tutor.language}</span>
       </div>
 
       <div className="lesson-panel-switch" role="group" aria-label="Lesson panels">

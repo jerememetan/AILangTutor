@@ -6,10 +6,11 @@
   width: max-content;
   max-width: 100%;
   padding: .5rem;
+  border: 1px solid #454c6b;
   border-radius: 15px;
-  color: #222436;
-  background: #fff;
-  box-shadow: 0 10px 25px rgb(0 0 0 / 24%);
+  color: #e4e9fa;
+  background: #181d34;
+  box-shadow: 0 10px 25px #080b1d8c;
 }
 
 .lesson-dock-button {
@@ -37,7 +38,7 @@
   inset: 0;
   content: '';
   border-radius: inherit;
-  background: #eee;
+  background: #303956;
   transform: translateX(100%);
   transform-origin: center right;
   transition: transform .2s ease-in;
@@ -68,11 +69,15 @@
   transition: transform .2s ease-in, opacity .2s ease-in;
 }
 
-.lesson-dock-button[aria-pressed='true'], .lesson-dock-button[aria-expanded='true'] { color: #4745a0; }
-.lesson-dock-danger { color: #a52d46; }
-.lesson-dock-danger::before { background: #fce9ed; }
+.lesson-dock-button:is([aria-pressed='true'], [aria-expanded='true']) {
+  color: #e4dcff;
+  background: #36335b;
+}
+.lesson-dock-button:is([aria-pressed='true'], [aria-expanded='true'])::before { background: #454071; }
+.lesson-dock-danger { color: #f6acba; }
+.lesson-dock-danger::before { background: #4b293e; }
 .lesson-quick-dock .lesson-dock-button:focus-visible {
-  outline: 2px solid #5753aa;
+  outline: 2px solid #beb8ff;
   outline-offset: -2px;
 }
 .lesson-dock-button:not(:disabled):focus-visible { width: 130px; }
