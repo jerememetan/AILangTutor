@@ -55,6 +55,8 @@ The server caches accepted turns so a retry leaves progress consistent. The in-m
 
 Start at [the Inworld provider](server/lesson/inworldRealtime.ts) to trace a recorded turn. It transcribes the audio, selects the coaching prompt and tools, and runs the turn. The whiteboard tools return the updated state to Jiwon, and the [lesson handler](server/lesson/handler.ts) saves it once the turn succeeds.
 
+Ask Jiwon to put a phrase breakdown on the whiteboard. She can write a Markdown document with headings, paragraphs, lists, and tables. The document stays in the lesson room when the board closes and can be shown again.
+
 ## Judge walkthrough
 
 1. Open **Comfortable speaking** to see its four goals, then go back and start **New to it** to see the simpler two-goal agenda.
