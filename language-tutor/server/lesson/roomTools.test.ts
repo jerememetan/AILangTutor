@@ -1,6 +1,34 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { extractAvatarStageDirections, promisesImmediateAvatarAction } from './agent/avatarTools.ts';
 import { createRoomTurn, emptyLessonRoom, handleWhiteboardCommand, requestsWhiteboardNotes } from './agent/whiteboardTools.ts';
+
+test('checks for an immediate avatar promise without treating a future gesture as missing', () => {
+  for (const reply of [
+    'I’ll clap when you do well.',
+    'Next time, I’ll clap and wave.',
+    'If you get the next one right, I’ll clap.',
+    'I’ll clap once you finish the phrase.',
+  ]) assert.equal(promisesImmediateAvatarAction(reply), false, reply);
+
+  for (const reply of [
+    'I’ll clap once for that.',
+    'Sure, I’ll try a backflip!',
+    'You did well. I’ll clap now.',
+  ]) assert.equal(promisesImmediateAvatarAction(reply), true, reply);
+});
+
+test('takes avatar directions out of speech and preserves ordinary formatting', () => {
+  assert.deepEqual(extractAvatarStageDirections('Nice work! *claps*.'), {
+    action: 'clap', english: 'Nice work!',
+  });
+  assert.deepEqual(extractAvatarStageDirections('**Waves** Hi! (claps)'), {
+    action: 'wave', english: 'Hi!',
+  });
+  assert.equal(extractAvatarStageDirections('In English, “*claps*” describes an action.'), undefined);
+  assert.equal(extractAvatarStageDirections('Remember that *wave* can also be a noun.'), undefined);
+  assert.equal(extractAvatarStageDirections('I’ll clap when you do well.'), undefined);
+});
 
 test('handles a short whiteboard command and leaves other speech to the tutor', () => {
   const room = createRoomTurn(emptyLessonRoom, null);

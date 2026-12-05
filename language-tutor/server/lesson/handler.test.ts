@@ -475,12 +475,38 @@ test('plans, uses the whiteboard, and assesses via validated text when Inworld r
   let toolRequests = 0;
   let transcript = 'Please open the whiteboard and write a note.';
   const markdown = '## Saying hello';
+  const finalFeedback = 'Nice work! You introduced your name politely.';
   let boardRequests = 0;
+  let avatarRequests = 0;
+  let pauseTranscription: ((resume: () => void) => void) | undefined;
+  const indirectRequest = 'Could you show me some acrobatics?';
+  const playfulMoment = 'I did it! That deserves a tiny celebration.';
+  const translationRequest = 'How do you say “do a backflip” in Korean?';
+  const firstRequest = 'Hey, can you do a backflip, please?';
+  const repeatRequest = 'Can you do another backflip?';
+  const commands = [
+    ["You didn't do one. Do one, please.", 'backflip'],
+    ['One more time, please.', 'backflip'],
+    ['Again!', 'backflip'],
+    ["I didn't see it. How about clapping? Can you try clapping?", 'clap'],
+    ['Can you wave your hands?', 'wave'],
+    ['Could you strike a victory pose?', 'victory_pose'],
+    ['Jiwon, step to the left for me.', 'step_left'],
+    [playfulMoment, 'backflip'],
+  ];
+  const actions = new Map([...commands, [firstRequest, 'backflip'], [repeatRequest, 'backflip']]);
+  let actionSubmitted = false;
+  const actionReply = { verdict: 'discussion', evidence: null, english: 'You got it!', korean: null, gaveExample: false };
   const provider = createRealtimeProvider({ INWORLD_API_KEY: 'fake' }, () => {
     connections++;
     return new FakeInworldSocket((socket, event) => {
       if (event.type === 'session.update') socket.emit({ type: 'session.updated' });
-      if (event.type === 'input_audio_buffer.commit') sendTranscript(socket, transcript);
+      if (event.type === 'input_audio_buffer.commit') {
+        actionSubmitted = false;
+        const finish = () => sendTranscript(socket, transcript);
+        if (pauseTranscription) pauseTranscription(finish);
+        else finish();
+      }
       if (event.type !== 'response.create' || !event.response) return;
       assert.ok(event.response.max_output_tokens <= 1000);
       if (event.response.tools) {
@@ -496,9 +522,35 @@ test('plans, uses the whiteboard, and assesses via validated text when Inworld r
         output = modelAgenda('beginner');
       } else if (transcript === clips.greeting) {
         output = demonstrated(clips.greeting);
+      } else if (transcript === clips.name) {
+        output = { ...demonstrated(clips.name), english: finalFeedback + ' *claps*' };
+      } else if (transcript === indirectRequest) {
+        avatarRequests++;
+        if (avatarRequests === 2) {
+          assert.match(instructions, /promised an avatar action without queuing it/);
+          output = { roomActions: [{ name: 'play_avatar_action', arguments: { action: 'backflip' } }] };
+        } else {
+          if (avatarRequests === 3) assert.match(instructions, /"name":"backflip","status":"queued"/);
+          output = { verdict: 'discussion', evidence: null, english: "Sure, I'll try a backflip!", korean: null, gaveExample: false };
+        }
+      } else if (actions.has(transcript)) {
+        const action = actions.get(transcript);
+        assert.match(instructions, /gesture when it fits the mood/);
+        assert.ok(instructions.includes(JSON.stringify(transcript)));
+        if (!actionSubmitted && transcript === repeatRequest) {
+          assert.match(instructions, /"name":"backflip","status":"completed"/);
+        }
+        if (actionSubmitted) {
+          assert.match(instructions, new RegExp(`"name":"${action}","status":"queued"`));
+          output = actionReply;
+        } else {
+          output = { roomActions: [{ name: 'play_avatar_action', arguments: { action } }] };
+          actionSubmitted = true;
+        }
+      } else if (transcript === translationRequest) {
+        output = actionReply;
       } else if (++boardRequests === 1) {
         assert.match(instructions, /"roomActions"/);
-        assert.match(instructions, /asking for visible notes now/);
         output = { verdict: 'discussion', evidence: null, english: 'I’ll put a note on the whiteboard.', korean: null, gaveExample: false };
       } else if (boardRequests === 2) {
         assert.match(instructions, /Write the requested lesson notes on the whiteboard now/);
@@ -542,6 +594,58 @@ test('plans, uses the whiteboard, and assesses via validated text when Inworld r
   assert.equal((await answer.json() as SessionView).activeGoal, 'goal-2');
   assert.equal(connections, 2);
   assert.equal(toolRequests, 1);
+  async function say(request: string) {
+    transcript = request;
+    const response = await handler(turn(session, 'goal-2', request));
+    assert.equal(response.status, 200, request);
+    return (await response.json() as SessionView).roomState.avatar?.action;
+  }
+  async function acknowledge(id: string) {
+    const receipt = await handler(new Request(`${base}/${session.sessionId}/avatar/action`, {
+      method: 'POST', headers: { Cookie: session.cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, outcome: 'completed' }),
+    }));
+    assert.equal(receipt.status, 200);
+  }
+
+  const firstFlip = await say(firstRequest);
+  assert.equal(firstFlip?.name, 'backflip');
+  assert.equal(firstFlip.status, 'queued');
+  const transcription = new Promise<() => void>((resolve) => { pauseTranscription = resolve; });
+  const nextFlip = say(repeatRequest);
+  const finishTranscription = await transcription;
+  await acknowledge(firstFlip.id);
+  pauseTranscription = undefined;
+  finishTranscription();
+  const secondFlip = await nextFlip;
+  assert.equal(secondFlip?.name, 'backflip');
+  assert.equal(secondFlip.status, 'queued');
+  assert.notEqual(secondFlip.id, firstFlip.id);
+  await acknowledge(secondFlip.id);
+
+  for (const [request, expected] of [...commands, [indirectRequest, 'backflip']]) {
+    const action = await say(request);
+    assert.equal(action?.name, expected, request);
+    assert.equal(action.status, 'queued', request);
+    await acknowledge(action.id);
+  }
+  const afterTranslation = await say(translationRequest);
+  assert.equal(afterTranslation?.status, 'completed');
+
+  transcript = clips.name;
+  const finalTurn = await handler(turn(session, 'goal-2', clips.name));
+  assert.equal(finalTurn.status, 200);
+  const finished = await finalTurn.json() as SessionView;
+  assert.equal(finished.activeGoal, null);
+  assert.equal(finished.completed.length, 2);
+  assert.equal(finished.reply.english, finalFeedback + ' You finished all your speaking goals for this lesson.');
+  const finalAction = finished.roomState.avatar?.action;
+  assert.equal(finalAction?.name, 'clap');
+  assert.equal(finalAction.status, 'queued');
+  await acknowledge(finalAction.id);
+
+  assert.equal(avatarRequests, 3);
+  assert.equal(boardRequests, 3);
 });
 
 test('lesson setup logs the Inworld stage and codes without exposing provider payloads', async (t) => {

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { avatarActionDestination, avatarActions } from '../../../src/lesson/room-state.ts';
-import type { AvatarActionOutcome, AvatarState } from '../../../src/lesson/room-state.ts';
+import type { AvatarAction, AvatarActionOutcome, AvatarState } from '../../../src/lesson/room-state.ts';
 import type { FunctionTool } from './tools.ts';
 
 export const avatarActionTool: FunctionTool = {
@@ -31,4 +31,46 @@ export function acknowledgeAvatarAction(avatar: AvatarState, outcome: AvatarActi
     position: outcome === 'completed' ? avatarActionDestination(avatar.action.name, avatar.position) : avatar.position,
     action: { ...avatar.action, status: outcome },
   };
+}
+
+const stageActions: readonly [RegExp, AvatarAction][] = [
+  [/^claps(?: (?:her hands|softly|briefly|enthusiastically))?$/i, 'clap'],
+  [/^waves(?: (?:hello|goodbye))?$/i, 'wave'],
+  [/^strikes (?:a |her )?(?:victory )?pose$/i, 'victory_pose'],
+  [/^(?:(?:does|performs) (?:a )?back[ -]?flip|back[ -]?flips)$/i, 'backflip'],
+  [/^(?:steps|moves|walks) (?:to (?:the )?)?left$/i, 'step_left'],
+  [/^(?:steps|moves|walks) (?:to (?:the )?)?right$/i, 'step_right'],
+  [/^(?:returns|steps|moves|walks) (?:back )?to (?:the )?cent(?:er|re)$/i, 'return_to_center'],
+];
+
+export function extractAvatarStageDirections(reply: string) {
+  let action: AvatarAction | undefined;
+  // Only read marked asides in the model's reply, leaving spoken or quoted phrases alone.
+  const english = reply.replace(
+    /(?<![^\s.,!?;:])(?:(\*{1,2}|_)([^*_\n]+)\1|\[([^\]\n]+)\]|\(([^)\n]+)\))(?=$|[\s.,!?;:])/g,
+    (marker, _emphasis, italic, bracketed, parenthetical) => {
+      const direction = (italic ?? bracketed ?? parenthetical).trim().replace(/[.!]+$/, '');
+      const match = stageActions.find(([pattern]) => pattern.test(direction));
+      if (!match) return marker;
+      action ??= match[1];
+      return '';
+    },
+  );
+  return action && {
+    action,
+    english: english.replace(/\s+/g, ' ').replace(/\s+([.,!?;:])/g, '$1')
+      .replace(/([.!?])[.,;:]+/g, '$1').replace(/^[.,!?;:\s]+/, '').trim(),
+  };
+}
+
+export function promisesImmediateAvatarAction(reply: string) {
+  const later = /\b(?:next (?:time|turn)|later|from now on|going forward|when(?:ever)?|if|after|until|as soon as|once (?:i|you|we|they|the))\b/i;
+  return reply.split(/[.!?]+/).some((sentence) => {
+    // A conditional or future gesture belongs to a later turn.
+    if (later.test(sentence)) return false;
+    const commitment = /\bi(?:['’]ll| will)\s+(.+)/i.exec(sentence)?.[1];
+    return commitment?.split(/\s+and\s+/i).some((clause) =>
+      /^(?:now )?(?:try (?:to )?)?(?:clap|wave|(?:strike|do) (?:a |my )?(?:victory )?pose|(?:(?:do|perform) )?(?:(?:a|another) )?back[ -]?flip|(?:step|move|walk) (?:back |a little )?(?:to (?:the )?)?(?:left|right|cent(?:er|re)))\b/i.test(clause),
+    );
+  });
 }

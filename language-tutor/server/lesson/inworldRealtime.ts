@@ -7,6 +7,7 @@ import {
 } from './agent/prompts.ts';
 import type { CoachingContext } from './agent/prompts.ts';
 import { runAgentTurn } from './agent/runTurn.ts';
+import { avatarActionTool, extractAvatarStageDirections, promisesImmediateAvatarAction } from './agent/avatarTools.ts';
 import { agentTools } from './agent/tools.ts';
 import { confirmsWhiteboardWrite, handleWhiteboardCommand, requestsWhiteboardNotes, whiteboardTool } from './agent/whiteboardTools.ts';
 import type { RoomTurn } from './agent/whiteboardTools.ts';
@@ -33,7 +34,6 @@ const vocabulary = ['안녕하세요', '한글'];
 const hangul = /\p{Script=Hangul}/u;
 const hanOrKana = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 const audioChunkBytes = pcmSampleRate * 2 / 10;
-const writeNotesInstruction = '\nThe learner is asking for visible notes now. Call write_whiteboard with useful Markdown for their request before submitting the spoken reply.';
 const writeNotesTool = whiteboardTool('write_whiteboard');
 const writeNotesStage = { finalTool: writeNotesTool, actions: [], maxTokens: agentTools.coaching.maxTokens };
 
@@ -253,7 +253,7 @@ export function createRealtimeProvider(env: NodeJS.ProcessEnv, connect = connect
           const instructions = coachingInstructions(context, transcript);
           const assess = (prompt: string) => runAgentTurn(connected, activeSignal, agentTools.coaching, useTools,
             prompt, readAssessment, roomTurn);
-          let result = await assess(instructions + (requestsNotes ? writeNotesInstruction : ''));
+          let result = await assess(instructions);
           if (roomTurn && !(roomTurn.wroteNotes && roomTurn.snapshot().whiteboard.open) &&
             (requestsNotes || confirmsWhiteboardWrite(result.english))) {
             const write = await runAgentTurn(connected, activeSignal, writeNotesStage, useTools,
@@ -268,6 +268,20 @@ export function createRealtimeProvider(env: NodeJS.ProcessEnv, connect = connect
                 korean: null, gaveExample: false,
               };
             }
+          }
+          let stageDirection = extractAvatarStageDirections(result.english);
+          if (roomTurn && !roomTurn.queuedAvatar && !stageDirection && promisesImmediateAvatarAction(result.english)) {
+            result = await assess(instructions + '\nYour earlier reply promised an avatar action without queuing it. Queue it if it belongs in this turn. For a later moment, acknowledge the request.');
+            stageDirection = extractAvatarStageDirections(result.english);
+            if (!roomTurn.queuedAvatar && !stageDirection && promisesImmediateAvatarAction(result.english)) {
+              result = { ...result, english: 'I couldn’t start that animation.' };
+            }
+          }
+          if (stageDirection) {
+            if (roomTurn && !roomTurn.queuedAvatar) {
+              roomTurn.execute(avatarActionTool.name, JSON.stringify({ action: stageDirection.action }));
+            }
+            result = { ...result, english: stageDirection.english || 'Let’s keep going.' };
           }
           return { transcript, result };
         }),

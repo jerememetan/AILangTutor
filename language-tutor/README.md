@@ -51,11 +51,14 @@ The server caches accepted turns so a retry leaves progress consistent. The in-m
 | Lesson planning, coaching, challenge instructions, or how room state is shown to the model | [Agent prompts](server/lesson/agent/prompts.ts) |
 | Which tools Inworld receives during planning, coaching, or the challenge | [Tool registry](server/lesson/agent/tools.ts) |
 | What opening, writing on, reading, or closing the whiteboard does | [Whiteboard tools](server/lesson/agent/whiteboardTools.ts) |
+| Which actions Jiwon can play and how stage position is updated | [Avatar tools](server/lesson/agent/avatarTools.ts) and [VRM animations](src/components/createVrmActions.ts) |
 | How the app executes tool calls and returns results before the final reply | [Agent turn runner](server/lesson/agent/runTurn.ts) |
 
 Start at [the Inworld provider](server/lesson/inworldRealtime.ts) to trace a recorded turn. It transcribes the audio, selects the coaching prompt and tools, and runs the turn. The whiteboard tools return the updated state to Jiwon, and the [lesson handler](server/lesson/handler.ts) saves it once the turn succeeds.
 
 Ask Jiwon to put a phrase breakdown on the whiteboard. She can write a Markdown document with headings, paragraphs, lists, and tables. The document stays in the lesson room when the board closes and can be shown again.
+
+Jiwon can choose a gesture from the conversation, such as clapping after a good answer. You can also ask her to wave, clap, strike a pose, move around the stage, or do a backflip. The browser reports the result when the animation finishes. Jiwon can read the confirmed position and last action with `get_room_state`.
 
 ## Judge walkthrough
 
