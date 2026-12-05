@@ -3,7 +3,8 @@ import { koreanTutorId, levelIds, maxPcmBytes, minPcmBytes, pcmAudioType } from 
 import type {
   ChallengeTaskResult, ChallengeTurn, ChallengeView, ChatMessage, LevelId, Recap, SessionView, TutorReply,
 } from '../../src/lesson/lesson-contract.ts';
-import { createRoomTurn, emptyLessonRoom, setWhiteboardOpen } from './agent/whiteboardTools.ts';
+import { acknowledgeAvatarAction } from './agent/avatarTools.ts';
+import { createRoomTurn, emptyLessonRoom, roomSnapshot, setWhiteboardOpen } from './agent/whiteboardTools.ts';
 import type { LessonRoomState, RoomTurn } from './agent/whiteboardTools.ts';
 import { challengeCueReply, challengeSummary, decideChallengeAttempt, pickChallengeGoals } from './challenge.ts';
 import type { ChallengeGoals, ChallengeScenario } from './challenge.ts';
@@ -124,7 +125,7 @@ function writeView(session: Pick<Session, 'id' | 'audio' | 'plan' | 'progress' |
     agenda: { title: session.plan.title, goals: session.plan.goals.map(({ id, title, practice }) => ({ id, title, practice })) },
     activeGoal: currentGoal(session.plan, session.progress)?.id ?? null,
     discussing: session.progress.discussing,
-    roomState: { whiteboard: session.roomState.whiteboard },
+    roomState: roomSnapshot(session.roomState),
     ...cacheReply(session, reply),
     messages: snapshotMessages(session.messages),
   };
@@ -388,7 +389,7 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
       }
     }
 
-    const match = pathname.match(/^\/api\/lesson\/sessions\/([a-f0-9-]{36})\/(turns|end|whiteboard\/(?:open|close)|audio\/([a-f0-9-]{36})|challenge\/(?:start|turns|end))$/i);
+    const match = pathname.match(/^\/api\/lesson\/sessions\/([a-f0-9-]{36})\/(turns|end|whiteboard\/(?:open|close)|audio\/([a-f0-9-]{36})|challenge\/(?:start|turns|end)|avatar\/action)$/i);
     const session = match && sessions.get(match[1]);
     if (!session || !owner || owner !== session.owner) {
       return problem(404, 'This lesson is unavailable. Return to the level picker to start again.');
@@ -402,7 +403,7 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
       session.messages.length = 0;
       delete session.latest.transcript;
       session.roomState = emptyLessonRoom;
-      session.latest.roomState = { whiteboard: emptyLessonRoom.whiteboard };
+      session.latest.roomState = roomSnapshot(emptyLessonRoom);
       session.challenge = null;
       return json(recap(session.progress));
     }
@@ -420,8 +421,18 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
         case 'whiteboard/close':
           if (session.pendingTurn) return problem(409, 'Wait for Jiwon to finish processing your turn.');
           session.roomState = setWhiteboardOpen(session.roomState, match[2] === 'whiteboard/open');
-          session.latest = { ...session.latest, roomState: { whiteboard: session.roomState.whiteboard } };
+          session.latest = { ...session.latest, roomState: roomSnapshot(session.roomState) };
           return json(session.latest);
+        case 'avatar/action': {
+          const body = await request.json().catch(() => null);
+          if (session.ended) return problem(409, 'This lesson has ended.');
+          const avatar = session.roomState.avatar;
+          if (!avatar || body?.id !== avatar.action.id) return problem(404, 'This avatar action is unavailable.');
+          if (body.outcome !== 'completed' && body.outcome !== 'unavailable') return problem(400, 'Invalid avatar action outcome.');
+          session.roomState = { ...session.roomState, avatar: acknowledgeAvatarAction(avatar, body.outcome) };
+          session.latest = { ...session.latest, roomState: roomSnapshot(session.roomState) };
+          return json(session.roomState.avatar);
+        }
         case 'challenge/start':
           return startChallenge(session);
         case 'challenge/turns':
@@ -443,7 +454,7 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
     }
     if (session.ended) return problem(409, 'This lesson has ended.');
     const cached = session.turnResults.get(id);
-    if (cached) return json({ ...cached, roomState: { whiteboard: session.roomState.whiteboard } });
+    if (cached) return json({ ...cached, roomState: roomSnapshot(session.roomState) });
     const pending = pendingReply(session.pendingTurn, id);
     if (pending) return pending;
     if (session.challengeStart || session.challenge?.latest.status === 'active') {
@@ -472,7 +483,7 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
             discussing: session.progress.discussing || !goal,
             recentDialogue: session.messages.slice(-6),
           };
-          roomTurn = createRoomTurn(session.roomState, goal ?? null);
+          roomTurn = createRoomTurn(session.roomState, goal ?? null, () => session.roomState.avatar);
           const { transcript, result } = await session.room.evaluate(bytes, context, roomTurn);
           const assessment = roomTurn.changedBoard && result?.verdict === 'demonstrated'
             ? { ...result, verdict: 'discussion' as const, evidence: null }

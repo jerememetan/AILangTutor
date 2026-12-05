@@ -242,6 +242,8 @@ test('Inworld gets results for distinct room tools and the latest state after th
   const help = {
     verdict: 'side-question', evidence: null, english: 'Here is a polite greeting.', korean: null, gaveExample: false,
   };
+  const clapPreference = 'Hey next time can you clap when i do well.';
+  const clapAcknowledgement = 'Sure, I’ll clap when you do well.';
   let transcript = '';
   let roomRequests = 0;
   type Call = { name: string; id: string; args: object };
@@ -263,14 +265,21 @@ test('Inworld gets results for distinct room tools and the latest state after th
       if (!batch.length) {
         if (expectedAfter) assert.ok(message.response.instructions.includes(JSON.stringify(expectedAfter)));
         expectedAfter = undefined;
-        sendToolResult(socket, message, transcript === clips.greeting ? demonstrated(clips.greeting) : help);
+        const result = transcript === clapPreference
+          ? { ...help, verdict: 'discussion', english: clapAcknowledgement }
+          : transcript === clips.greeting ? demonstrated(clips.greeting) : help;
+        sendToolResult(socket, message, result);
         return;
       }
       roomRequests++;
       assert.deepEqual(message.response.tools?.map(({ name }) => name), [
         'assess_speaking_goal', 'get_room_state', 'show_whiteboard', 'write_whiteboard', 'hide_whiteboard',
+        'play_avatar_action',
       ]);
       if (expectedBefore) assert.ok(message.response.instructions.includes(JSON.stringify(expectedBefore)));
+      if (batch.some(({ id }) => id === 'celebrate')) {
+        assert.ok(message.response.instructions.includes(JSON.stringify(clapPreference)));
+      }
       const response = { id: randomUUID(), metadata: message.response.metadata };
       socket.emit({ type: 'response.created', response });
       // Arguments can finish out of order. Replay by the provider's output index.
@@ -332,7 +341,58 @@ test('Inworld gets results for distinct room tools and the latest state after th
   assert.match(recall.reply.english, /try it once more from memory/);
   assert.equal(recall.completed.length, 0);
   assert.deepEqual(recall.roomState, closed);
-  assert.equal((await say(clips.greeting)).activeGoal, 'goal-2');
+
+  const preference = await say(clapPreference);
+  assert.equal(preference.reply.english, clapAcknowledgement);
+  assert.equal(preference.roomState.avatar, undefined);
+
+  // The model can use that preference on a later successful answer.
+  batch = [{ name: 'play_avatar_action', id: 'celebrate', args: { action: 'clap' } }];
+  const celebrated = await say(clips.greeting);
+  assert.equal(celebrated.activeGoal, 'goal-2');
+  assert.equal(celebrated.completed[0]?.quote, clips.greeting);
+  assert.equal(celebrated.roomState.avatar?.action.name, 'clap');
+  assert.equal(celebrated.roomState.avatar.action.status, 'queued');
+  assert.deepEqual(results.get('celebrate'), { ok: true, roomState: celebrated.roomState });
+});
+
+test('records avatar playback once, preserves it on retries, and shows the model the confirmed position', async () => {
+  let seenPosition: unknown;
+  const handler = createLessonHandler(fixtureProvider(() => ({
+    async evaluate(_audio, _context, roomTurn) {
+      assert.ok(roomTurn);
+      const state = roomTurn.snapshot();
+      seenPosition = state.avatar?.position;
+      if (!state.avatar) {
+        assert.equal(roomTurn.execute('play_avatar_action', '{"action":"step_left"}').ok, true);
+        assert.equal(roomTurn.execute('play_avatar_action', '{"action":"clap"}').ok, false);
+      }
+      return { transcript: 'What can you do on the stage?', result: {
+        verdict: 'discussion', english: 'I can step to the left.', korean: null, evidence: null, gaveExample: false,
+      } };
+    },
+  })), fixtureVoice);
+  const session = await enter(handler);
+  const turnId = randomUUID();
+  const speak = (id: string) => handler(turn(session, 'goal-1', 'Step left', id));
+  const accepted = await (await speak(turnId)).json() as SessionView;
+  assert.ok(accepted.roomState.avatar);
+  const { action } = accepted.roomState.avatar;
+  assert.equal(action.status, 'queued');
+  assert.equal(accepted.roomState.avatar.position, 'center');
+  const acknowledge = (outcome: string, cookie = session.cookie) => handler(new Request(`${base}/${session.sessionId}/avatar/action`, {
+    method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ id: action.id, outcome }),
+  }));
+  assert.equal((await acknowledge('completed', '')).status, 404);
+  assert.equal((await acknowledge('maybe')).status, 400);
+  const expected = { position: 'left', action: { ...action, status: 'completed' } };
+  assert.deepEqual(await (await acknowledge('completed')).json(), expected);
+  assert.deepEqual(await (await acknowledge('unavailable')).json(), expected);
+  const retry = await (await speak(turnId)).json() as SessionView;
+  assert.deepEqual(retry.roomState.avatar, expected);
+  const next = await (await speak(randomUUID())).json() as SessionView;
+  assert.equal(seenPosition, 'left');
+  assert.deepEqual(next.roomState.avatar, expected);
 });
 
 test('reading the whiteboard does not discard a demonstrated answer', async () => {
