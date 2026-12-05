@@ -271,10 +271,10 @@ export function createRealtimeProvider(env: NodeJS.ProcessEnv, connect = connect
           }
           let stageDirection = extractAvatarStageDirections(result.english);
           if (roomTurn && !roomTurn.queuedAvatar && !stageDirection && promisesImmediateAvatarAction(result.english)) {
-            result = await assess(instructions + '\nYour earlier reply promised an avatar action without queuing it. Queue it if it belongs in this turn. For a later moment, acknowledge the request.');
+            result = await assess(instructions + '\nYou said you would do a gesture, but no action was accepted. Use the avatar tool if you mean to do it now. If you meant later, say so naturally.');
             stageDirection = extractAvatarStageDirections(result.english);
             if (!roomTurn.queuedAvatar && !stageDirection && promisesImmediateAvatarAction(result.english)) {
-              result = { ...result, english: 'I couldn’t start that animation.' };
+              result = { ...result, english: 'I couldn’t do that just now.' };
             }
           }
           if (stageDirection) {

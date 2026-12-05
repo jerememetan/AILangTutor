@@ -264,6 +264,7 @@ test('Inworld gets results for distinct room tools and the latest state after th
       }
       if (!batch.length) {
         if (expectedAfter) assert.ok(message.response.instructions.includes(JSON.stringify(expectedAfter)));
+        if (results.has('celebrate')) assert.match(message.response.instructions, /Speak as yourself/);
         expectedAfter = undefined;
         const result = transcript === clapPreference
           ? { ...help, verdict: 'discussion', english: clapAcknowledgement }
@@ -527,7 +528,7 @@ test('plans, uses the whiteboard, and assesses via validated text when Inworld r
       } else if (transcript === indirectRequest) {
         avatarRequests++;
         if (avatarRequests === 2) {
-          assert.match(instructions, /promised an avatar action without queuing it/);
+          assert.match(instructions, /You said you would do a gesture, but no action was accepted/);
           output = { roomActions: [{ name: 'play_avatar_action', arguments: { action: 'backflip' } }] };
         } else {
           if (avatarRequests === 3) assert.match(instructions, /"name":"backflip","status":"queued"/);
@@ -542,6 +543,7 @@ test('plans, uses the whiteboard, and assesses via validated text when Inworld r
         }
         if (actionSubmitted) {
           assert.match(instructions, new RegExp(`"name":"${action}","status":"queued"`));
+          assert.match(instructions, /Keep tool names, queues, playback status, and stage directions out of your spoken reply/);
           output = actionReply;
         } else {
           output = { roomActions: [{ name: 'play_avatar_action', arguments: { action } }] };

@@ -6,7 +6,7 @@ import type { FunctionTool } from './tools.ts';
 export const avatarActionTool: FunctionTool = {
   type: 'function',
   name: 'play_avatar_action',
-  description: 'Queue a gesture or movement for Jiwon. Steps use the learner’s screen direction. Queued means the browser still has to play it.',
+  description: 'Perform a gesture or move in the lesson as Jiwon. Left and right are from the learner’s perspective.',
   parameters: {
     type: 'object', additionalProperties: false, required: ['action'],
     properties: { action: { type: 'string', enum: avatarActions } },
