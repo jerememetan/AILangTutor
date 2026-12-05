@@ -15,6 +15,8 @@ type TutorAvatarProps = {
   mouth?: RefObject<number>;
   onModelStatus?: (status: ModelStatus) => void;
   avatarState?: AvatarState;
+  actionReady?: boolean;
+  onAvatarActionStart?: (id: string) => void;
   onAvatarActionEnd?: (id: string, outcome: AvatarActionOutcome) => void;
 };
 
@@ -29,6 +31,8 @@ export default function TutorAvatar({
   mouth,
   onModelStatus,
   avatarState,
+  actionReady,
+  onAvatarActionStart,
   onAvatarActionEnd,
 }: TutorAvatarProps) {
   return (
@@ -47,6 +51,8 @@ export default function TutorAvatar({
           pickerRotation={pickerRotation}
           onModelStatus={onModelStatus}
           avatarState={avatarState}
+          actionReady={actionReady}
+          onAvatarActionStart={onAvatarActionStart}
           onAvatarActionEnd={onAvatarActionEnd}
         />
       )}

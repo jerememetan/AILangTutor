@@ -21,6 +21,8 @@ type VrmAvatarProps = {
   mouth?: RefObject<number>;
   onModelStatus?: (status: ModelStatus) => void;
   avatarState?: AvatarState;
+  actionReady?: boolean;
+  onAvatarActionStart?: (id: string) => void;
   onAvatarActionEnd?: (id: string, outcome: AvatarActionOutcome) => void;
 };
 
@@ -35,6 +37,8 @@ export default function VrmAvatar({
   mouth,
   onModelStatus,
   avatarState,
+  actionReady = true,
+  onAvatarActionStart,
   onAvatarActionEnd,
 }: VrmAvatarProps) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -50,17 +54,17 @@ export default function VrmAvatar({
   const inPicker = Boolean(previewId);
   const [loaded, setLoaded] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
-  const actionInput = useRef({ avatarState, onAvatarActionEnd });
+  const actionInput = useRef({ avatarState, actionReady, onAvatarActionStart, onAvatarActionEnd });
   const handledAction = useRef<string>(undefined);
 
   useLayoutEffect(() => {
-    actionInput.current = { avatarState, onAvatarActionEnd };
+    actionInput.current = { avatarState, actionReady, onAvatarActionStart, onAvatarActionEnd };
     const action = avatarState?.action;
     if (unavailable && action?.status === 'queued' && action.id !== handledAction.current) {
       handledAction.current = action.id;
       onAvatarActionEnd?.(action.id, 'unavailable');
     }
-  }, [avatarState, onAvatarActionEnd, unavailable]);
+  }, [avatarState, actionReady, onAvatarActionStart, onAvatarActionEnd, unavailable]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -184,14 +188,15 @@ export default function VrmAvatar({
         playing = undefined;
       }
       lastModel = model;
-      const { avatarState: room, onAvatarActionEnd: report } = actionInput.current;
+      const { avatarState: room, actionReady: ready, onAvatarActionEnd: report } = actionInput.current;
       const action = room?.action;
-      if (motion && room && action?.status === 'queued' && action.id !== handledAction.current && !playing) {
+      if (ready && motion && room && action?.status === 'queued' && action.id !== handledAction.current && !playing) {
         handledAction.current = action.id;
         if (reducedMotion.matches) report?.(action.id, 'unavailable');
         else {
           subject.position.x = stageX(room.position);
           playing = { id: action.id, clip: motion.start(action.name, room.position, stageX) };
+          actionInput.current.onAvatarActionStart?.(action.id);
         }
       }
       if (playing && (!room || reducedMotion.matches)) {

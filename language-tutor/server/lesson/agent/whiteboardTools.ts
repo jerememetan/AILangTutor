@@ -1,4 +1,4 @@
-import type { GoalId } from '../../../src/lesson/lesson-contract.ts';
+import type { GoalId, RoomCall } from '../../../src/lesson/lesson-contract.ts';
 import type { BoardNotes, RoomState } from '../../../src/lesson/room-state.ts';
 import { groundedKoreanQuote } from '../assessment.ts';
 import type { LessonGoal } from '../lessonPlan.ts';
@@ -95,6 +95,7 @@ const containsAnswer = (notes: BoardNotes, answer: string | null) => answer !== 
 export function createRoomTurn(initial: LessonRoomState, goal: LessonGoal | null, currentAvatar = () => initial.avatar) {
   let state = initial;
   let wroteNotes = false;
+  const calls: RoomCall[] = [];
   let queuedAvatar: LessonRoomState['avatar'];
 
   // Playback can finish while speech transcription or the model is still running.
@@ -103,7 +104,7 @@ export function createRoomTurn(initial: LessonRoomState, goal: LessonGoal | null
   const success = () => ({ ok: true as const, roomState: snapshot() });
   const failure = (error: string) => ({ ok: false as const, error, roomState: snapshot() });
 
-  function execute(name: string, json: string) {
+  function runTool(name: string, json: string) {
     let args: Record<string, unknown>;
     try {
       const parsed: unknown = JSON.parse(json || '{}');
@@ -137,7 +138,12 @@ export function createRoomTurn(initial: LessonRoomState, goal: LessonGoal | null
 
   return {
     snapshot,
-    execute,
+    calls,
+    execute(name: string, json: string, source: RoomCall['source'] = 'server') {
+      const result = runTool(name, json);
+      calls.push({ name, source, ...(!result.ok && { error: result.error }) });
+      return result;
+    },
     get state() { return getState(); },
     get wroteNotes() { return wroteNotes; },
     get changedBoard() { return state.whiteboard !== initial.whiteboard; },

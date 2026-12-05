@@ -4,6 +4,7 @@ import { ArrowLeft, Captions, Check, CircleHelp, ListChecks, MessageSquare, Mic,
 import ChatHistoryPanel from '../components/ChatHistoryPanel';
 import LessonDock, { LessonDockButton } from '../components/LessonDock';
 import TutorAvatar from '../components/TutorAvatar';
+import type { ModelStatus } from '../components/VrmAvatar';
 import { getLevel } from '../data/levels';
 import { tutorBackdrops } from '../data/tutorBackdrops';
 import type { Tutor } from '../data/tutors';
@@ -43,6 +44,8 @@ function LessonRoom({ tutor, level, back }: { tutor: Tutor; level: LevelId; back
   const mic = useLearnerAudio(session.submit);
   const [captions, setCaptions] = useState(true);
   const [sound, setSound] = useState(true);
+  const [modelStatus, setModelStatus] = useState<ModelStatus>('loading');
+  const [playingActionId, setPlayingActionId] = useState<string>();
   const [visiblePanel, setVisiblePanel] = useState<'goals' | 'chat' | null>(null);
   const [lessonAudioBeforeChallenge, setLessonAudioBeforeChallenge] = useState<string>();
   const { view, recap, pending } = session;
@@ -58,7 +61,15 @@ function LessonRoom({ tutor, level, back }: { tutor: Tutor; level: LevelId; back
   const lessonMedia = recap || (session.challenge && view?.audioPath === lessonAudioBeforeChallenge) ? undefined : view;
   const audioPath = challenge?.audioPath ?? lessonMedia?.audioPath;
   const backdrop = tutorBackdrops[tutor.id];
-  const tutorAudio = useStreamingTutorAudio(audioPath, sound);
+  const replyHasGesture = Boolean(action && !challenge && lessonMedia && (
+    view?.replyActionId === action.id || !view?.toolMode
+  ));
+  const waitingForGesture = replyHasGesture && action?.status === 'queued';
+  const waitingForModel = waitingForGesture && modelStatus === 'loading';
+  const tutorAudio = useStreamingTutorAudio(waitingForModel ? undefined : audioPath, sound);
+  const actionReady = replyHasGesture && (!sound || tutorAudio.playbackStarted);
+  const receipt = session.failedReceipt?.id === action?.id ? session.failedReceipt : null;
+  const gestureStatus = receipt?.outcome ?? (waitingForGesture && playingActionId === action?.id ? 'playing' : action?.status);
   const speaking = tutorAudio.status === 'playing';
   const loadingAudio = tutorAudio.status === 'loading';
   const activeGoal = view?.activeGoal;
@@ -67,7 +78,7 @@ function LessonRoom({ tutor, level, back }: { tutor: Tutor; level: LevelId; back
   const holding = mic.status === 'starting' || mic.status === 'recording';
   const capturing = holding || mic.status === 'finishing';
   const boardControlDisabled = pending || capturing || Boolean(session.failedAction) || session.roomExpired;
-  const ready = canCapture && !recap && !pending && !session.failedAction && !session.roomExpired && !speaking && !loadingAudio;
+  const ready = canCapture && !recap && !pending && !session.failedAction && !session.roomExpired && !speaking && !loadingAudio && !waitingForGesture;
   const progress: Recap = recap ?? view ?? { completed: [], helpByGoal: {} };
   const finished = Boolean(view && !activeGoal);
   const reply = challenge?.reply ?? lessonMedia?.reply;
@@ -101,7 +112,7 @@ function LessonRoom({ tutor, level, back }: { tutor: Tutor; level: LevelId; back
         {backdrop && <img className="lesson-backdrop" src={backdrop} alt="" />}
         <div className="lesson-avatar" aria-busy={action?.status === 'queued'}>
           <TutorAvatar tutor={tutor} large framing="stage" mouth={tutorAudio.mouth} avatarState={avatarState}
-            onAvatarActionEnd={session.reportAvatarAction} />
+            actionReady={actionReady} onModelStatus={setModelStatus} onAvatarActionStart={setPlayingActionId} onAvatarActionEnd={session.reportAvatarAction} />
         </div>
       </div>
       <div className="lesson-heading">
@@ -110,6 +121,19 @@ function LessonRoom({ tutor, level, back }: { tutor: Tutor; level: LevelId; back
             !window.confirm('Leave this call and return to level selection?')) event.preventDefault();
         }}><ArrowLeft aria-hidden="true" size={17} /> Back</Link>
         <h1>{challenge ? 'Meet your Korean exchange buddy' : agenda?.title ?? 'Korean practice'}</h1>
+        {view && <details className="lesson-tool-status" data-mode={view.toolMode}>
+          <summary>{view.toolMode === 'native' ? 'Native tools' : view.toolMode === 'restricted' ? 'Tool fallback active' : 'Tool mode unknown'}</summary>
+          <section aria-label="Lesson diagnostics">
+            {view.toolMode === 'restricted' && <p>Inworld restricted native tool calls for this lesson. Verba is using text actions and server fallbacks.</p>}
+            {!view.toolMode && <p>The backend did not report its tool mode. Restart the lesson server to load diagnostics.</p>}
+            <strong>Latest lesson reply</strong>
+            {view.roomCalls?.length ? <ul>{view.roomCalls.map((call, index) => <li key={index}>
+              <code>{call.name}</code> · {call.source === 'server' ? 'server fallback' : call.source === 'structured' ? 'model text action' : 'native call'} · {call.error ?? 'accepted'}
+            </li>)}</ul> : <p>{view.roomCalls ? 'No room tools called.' : 'Room calls unavailable.'}</p>}
+            {action && replyHasGesture && <p>Gesture · {action.name} · {gestureStatus}</p>}
+            <p>Voice · {sound ? waitingForModel ? 'waiting for avatar' : tutorAudio.status : 'muted'}</p>
+          </section>
+        </details>}
       </div>
 
       <div className="lesson-panel-switch" role="group" aria-label="Lesson panels">
@@ -201,6 +225,11 @@ function LessonRoom({ tutor, level, back }: { tutor: Tutor; level: LevelId; back
                 </button>
               )}
               {canCapture && mic.armed && (speaking || loadingAudio) && !message && <small>Speak when Jiwon finishes.</small>}
+              {waitingForGesture && sound && (tutorAudio.status === 'blocked' || tutorAudio.status === 'error') &&
+                <small>Play the voice to start the gesture, or turn sound off to see it now.</small>}
+              {receipt && <p className="lesson-error" role="alert">Gesture playback was {receipt.outcome}. The server did not confirm it.{' '}
+                <button type="button" className="lesson-secondary" onClick={() => void session.reportAvatarAction(receipt.id, receipt.outcome)}>Retry confirmation</button>
+              </p>}
               {message && <p className="lesson-error" role="alert">{message}</p>}
               {session.error && (!view || session.failedAction) && (
                 <button type="button" className="lesson-secondary" onClick={session.retry}>

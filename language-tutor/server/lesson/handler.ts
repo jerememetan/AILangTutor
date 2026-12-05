@@ -119,13 +119,16 @@ function cacheReply(session: Pick<Session, 'id' | 'audio'>, reply: SpokenReply) 
   return { reply: toTutorReply(reply), audioPath: prefix + '/' + session.id + '/audio/' + id };
 }
 
-function writeView(session: Pick<Session, 'id' | 'audio' | 'plan' | 'progress' | 'messages' | 'roomState'>, reply: SpokenReply): SessionView {
+function writeView(session: Pick<Session, 'id' | 'audio' | 'plan' | 'progress' | 'messages' | 'roomState' | 'room'>, reply: SpokenReply, roomTurn?: RoomTurn): SessionView {
   return {
     ...recap(session.progress),
     agenda: { title: session.plan.title, goals: session.plan.goals.map(({ id, title, practice }) => ({ id, title, practice })) },
     activeGoal: currentGoal(session.plan, session.progress)?.id ?? null,
     discussing: session.progress.discussing,
     roomState: roomSnapshot(session.roomState),
+    toolMode: session.room.toolMode,
+    roomCalls: roomTurn?.calls ?? [],
+    ...(roomTurn?.queuedAvatar && { replyActionId: session.roomState.avatar?.action.id }),
     ...cacheReply(session, reply),
     messages: snapshotMessages(session.messages),
   };
@@ -511,7 +514,7 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
           pushLearnerMessage(session, turn.transcript, 'speech');
         }
         pushTutorMessage(session, reply);
-        session.latest = writeView(session, reply);
+        session.latest = writeView(session, reply, roomTurn);
         if (turn.kind === 'speech') session.latest.transcript = turn.transcript.trim() || null;
         session.turnResults.set(id, session.latest);
         return json(session.latest);

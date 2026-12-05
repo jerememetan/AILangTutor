@@ -71,6 +71,29 @@
 }
 
 .lesson-immersive .lesson-back { padding-inline: 12px; }
+.lesson-tool-status { position: relative; z-index: 5; justify-self: end; font-size: .8rem; color: var(--room-ink); }
+.lesson-tool-status summary {
+  cursor: pointer;
+  padding: 7px 10px;
+  border: 1px solid var(--room-line);
+  border-radius: 9px;
+  background: #181e34eb;
+}
+.lesson-tool-status[data-mode="restricted"] summary { background: #46351d; color: #ffe2a9; border-color: #b48948; }
+.lesson-tool-status section {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  width: min(300px, 84vw);
+  padding: 12px;
+  border: 1px solid var(--room-line);
+  border-radius: 10px;
+  background: #171c30;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.lesson-tool-status :is(p, ul) { margin: 4px 0; }
+.lesson-tool-status ul { padding-inline-start: 18px; }
 .lesson-immersive .lesson-heading > span { padding: 7px 13px; font-weight: 700; }
 
 .lesson-immersive .lesson-layout {
