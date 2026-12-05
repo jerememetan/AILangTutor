@@ -28,7 +28,9 @@ npm run dev:lesson
 npm run dev
 ```
 
-Open the Vite URL. Choose **Han Jiwon**, select **New to it**, and start the lesson. Turn on the mic, hold **Push to speak**, and release to send. You can also hold Space or Enter while the button has focus. If the browser blocks the first reply, select **Play tutor audio**.
+Open the Vite URL. Choose **Han Jiwon**, select **New to it**, and start the lesson. Turn on the mic, hold **Push to speak**, and release to review the transcript. You can also hold Space or Enter while the button has focus. Edit, add, or remove words in the message box, then select **Send** when ready. Jiwon waits for Send before responding. You can type a whole message, discard the draft, or select **Record again** and hold Push to speak for a new take. If the browser blocks the first reply, select **Play tutor audio**.
+
+Typed or edited answers receive coaching but do not complete speaking goals or challenge prompts. Send an unchanged recorded transcript to demonstrate speaking. A failed send preserves and locks the draft while **Retry turn** checks the same submission, so an uncertain network result cannot submit the answer twice. Transcription failures let you retry the recording or type instead.
 
 Each new room generates a speaking agenda about meeting someone in Korean. **New to it** gets two short speaking goals, **Know a little** gets three familiar conversational goals, and **Comfortable speaking** gets four more challenging goals. The model also writes the grading criteria and hints for each goal. The agenda is stable for the call so the progress and recap refer to the same goals.
 
@@ -40,7 +42,7 @@ For a local production build, run `npm run build` and open [http://127.0.0.1:878
 
 Verba uses Inworld Realtime for speech transcription, lesson planning, and assessment. The default lesson model is `openai/gpt-6-luna`, routed through Inworld. ElevenLabs uses Eleven v4 to stream Jiwon’s speech. The server keeps both API keys out of the browser and Git.
 
-Verba asks the model to generate and validate a speaking agenda at the start of the call. When you release the button, Verba uploads one clip. The lesson’s server-side WebSocket sends it to Inworld for transcription and asks the model to assess the active goal. Verba checks that evidence used for progress appears in the learner’s transcript. The server adds cues such as `[warmly]`, `[gently]`, and `[encouraging]` to the text it sends to ElevenLabs. Captions show the plain reply. Jiwon’s mouth follows the streamed audio as the browser plays it.
+Verba asks the model to generate and validate a speaking agenda at the start of the call. When you release the button, Verba uploads one clip for transcription only. The server caches a recording receipt bound to the current prompt; draft audio is removed from Inworld’s conversation context. Send submits the confirmed text for assessment and coaching. Verba checks that evidence used for progress appears in an unchanged recorded transcript. The server adds cues such as `[warmly]`, `[gently]`, and `[encouraging]` to the text it sends to ElevenLabs. Captions show the plain reply. Jiwon’s mouth follows the streamed audio as the browser plays it.
 
 The server caches accepted turns so a retry leaves progress consistent. The in-memory session lasts for one run and refresh starts a new lesson.
 

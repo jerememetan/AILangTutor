@@ -72,6 +72,102 @@
 
 .lesson-immersive .lesson-back { padding-inline: 12px; }
 .lesson-tool-status { position: relative; z-index: 5; justify-self: end; font-size: .8rem; color: var(--room-ink); }
+
+.lesson-composer {
+  display: grid;
+  gap: 7px;
+  width: min(100%, 520px);
+  min-width: 0;
+  text-align: start;
+}
+.lesson-composer-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 7px;
+  border: 1px solid #454c6b;
+  border-radius: 18px;
+  background: #181d34ed;
+  box-shadow: 0 10px 25px #080b1d66;
+  backdrop-filter: blur(15px);
+  transition: border-color .18s ease, box-shadow .18s ease;
+}
+.lesson-composer-bar:focus-within { border-color: #9c94d1; box-shadow: 0 0 0 3px #beb8ff12, 0 10px 25px #080b1d66; }
+.lesson-composer-label { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.lesson-composer textarea {
+  box-sizing: border-box;
+  flex: 1;
+  field-sizing: content;
+  min-width: 0;
+  min-height: 42px;
+  max-height: 112px;
+  resize: none;
+  padding: 10px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--room-ink);
+  font: inherit;
+  font-size: .9rem;
+  line-height: 1.5;
+  scrollbar-width: thin;
+  scrollbar-color: #727b9d transparent;
+}
+.lesson-composer textarea::placeholder { color: #a5acc7; }
+.lesson-composer textarea:focus-visible { outline: none; }
+.lesson-composer textarea:disabled { opacity: .65; }
+.lesson-immersive .lesson-composer .lesson-record {
+  flex: 0 0 auto;
+  gap: 7px;
+  min-width: 0;
+  min-height: 42px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 11px;
+  background: #36335b;
+  color: #e4dcff;
+  box-shadow: none;
+  font-size: .8rem;
+  white-space: nowrap;
+  transition: background .18s ease, color .18s ease;
+}
+.lesson-immersive .lesson-composer .lesson-record:not(:disabled):hover { background: #454071; }
+.lesson-immersive .lesson-composer .lesson-record.is-recording { background: #593447; color: #ffc4d0; }
+.lesson-composer.is-recording .lesson-composer-bar { border-color: #b47d91; }
+.lesson-composer .lesson-send {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: #171433;
+  background: #beb8ff;
+  transition: background .18s ease, transform .18s ease;
+}
+.lesson-composer .lesson-send:not(:disabled):hover { background: #d5ceff; transform: translateY(-1px); }
+.lesson-composer .lesson-send:disabled { opacity: 1; background: #30364f; color: #8991af; }
+.lesson-composer-footer { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 2px 10px; border-radius: 10px; background: #0d1020d9; }
+.lesson-immersive .lesson-composer-footer small { color: #b8bed5; font-size: .7rem; line-height: 1.5; }
+.lesson-composer-actions { display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
+.lesson-composer-actions button { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; padding: 0; border: 0; color: #c6cce1; background: transparent; font: inherit; font-size: .7rem; }
+.lesson-composer-actions button:not(:disabled):hover { color: #fff; }
+.lesson-composer.is-transcribing .lesson-composer-bar { border-color: #827ab6; }
+.lesson-composer .lucide-loader-circle { animation: lesson-send-spin 1s linear infinite; }
+@keyframes lesson-send-spin { to { transform: rotate(360deg); } }
+@media (max-width: 520px) {
+  .lesson-composer-bar { gap: 8px; border-radius: 16px; }
+  .lesson-immersive .lesson-composer .lesson-record { padding-inline: 10px; }
+  .lesson-composer-footer { flex-wrap: wrap; gap: 0 8px; padding-inline: 8px; }
+  .lesson-composer textarea { font-size: 1rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lesson-composer-bar, .lesson-composer .lesson-record, .lesson-composer .lesson-send { transition: none; }
+  .lesson-composer .lucide-loader-circle { animation: none; }
+}
 .lesson-tool-status summary {
   cursor: pointer;
   padding: 7px 10px;

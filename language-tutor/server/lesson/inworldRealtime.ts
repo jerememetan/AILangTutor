@@ -40,18 +40,19 @@ const writeNotesStage = { finalTool: writeNotesTool, actions: [], maxTokens: age
 export type RealtimeRoom = {
   readonly toolMode: ToolMode;
   plan(level: LevelId): Promise<LessonPlan>;
-  evaluate(audio: Uint8Array, context: CoachingContext, roomTurn?: RoomTurn): Promise<{ transcript: string; result: Assessment | null }>;
+  transcribe(audio: Uint8Array): Promise<string>;
+  evaluate(audio: Uint8Array | string, context: CoachingContext, roomTurn?: RoomTurn): Promise<{ transcript: string; result: Assessment | null }>;
   planChallenge(level: LevelId, goals: ChallengeGoals): Promise<ChallengeScenario>;
-  assessChallenge(audio: Uint8Array, context: ChallengeContext): Promise<{ transcript: string; result: ChallengeAssessment | null }>;
+  assessChallenge(audio: Uint8Array | string, context: ChallengeContext): Promise<{ transcript: string; result: ChallengeAssessment | null }>;
 };
 
 export type RealtimeProvider = {
   room(signal: AbortSignal): RealtimeRoom;
 };
 
-function transcribe(socket: WebSocket, signal: AbortSignal, audio: Uint8Array) {
+async function transcribe(socket: WebSocket, signal: AbortSignal, audio: Uint8Array, reviewOnly = false) {
   let committedId: string | undefined;
-  return exchange(socket, signal, 'speech transcription', (event) => {
+  const transcript = await exchange(socket, signal, 'speech transcription', (event) => {
     if (event.type === 'input_audio_buffer.committed') committedId = event.item_id;
     if (!committedId || event.item_id !== committedId) return;
     if (event.type === 'conversation.item.input_audio_transcription.failed') {
@@ -67,6 +68,9 @@ function transcribe(socket: WebSocket, signal: AbortSignal, audio: Uint8Array) {
     }
     send(socket, { type: 'input_audio_buffer.commit' });
   });
+  // Draft audio must not become conversation history before the learner sends it.
+  if (reviewOnly && committedId) send(socket, { type: 'conversation.item.delete', item_id: committedId });
+  return transcript;
 }
 
 function sendLearnerText(socket: WebSocket, text: string) {
@@ -136,7 +140,7 @@ export function createRealtimeProvider(env: NodeJS.ProcessEnv, connect = connect
     }
   }
 
-  async function transcribeLearner(socket: WebSocket, signal: AbortSignal, audio: Uint8Array) {
+  async function transcribeLearner(socket: WebSocket, signal: AbortSignal, audio: Uint8Array, reviewOnly = false) {
     if (useHttpTranscription) {
       const wav = encodeWav(audio);
       const automatic = await transcribeHttps(wav, signal);
@@ -149,7 +153,7 @@ export function createRealtimeProvider(env: NodeJS.ProcessEnv, connect = connect
       }
       return '';
     }
-    const transcript = await transcribe(socket, signal, audio);
+    const transcript = await transcribe(socket, signal, audio, reviewOnly);
     // Keep auto-detection for bilingual conversation, but recheck unexpected script before grading.
     if (!hanOrKana.test(transcript)) return transcript;
     try {
@@ -249,14 +253,15 @@ export function createRealtimeProvider(env: NodeJS.ProcessEnv, connect = connect
             return planLesson(level);
           }
         },
+        transcribe: (audio) => run((connected, activeSignal) => transcribeLearner(connected, activeSignal, audio, true)),
         evaluate: (audio, context, roomTurn) => run(async (connected, activeSignal) => {
-          const transcript = await transcribeLearner(connected, activeSignal, audio);
+          const transcript = typeof audio === 'string' ? audio : await transcribeLearner(connected, activeSignal, audio);
           if (!transcript) return { transcript, result: null };
           if (!useTools && roomTurn) {
             const boardReply = handleWhiteboardCommand(transcript, roomTurn);
             if (boardReply) return { transcript, result: boardReply };
           }
-          if (useHttpTranscription) sendLearnerText(connected, transcript);
+          if (useHttpTranscription || typeof audio === 'string') sendLearnerText(connected, transcript);
 
           const instructions = coachingInstructions(context, transcript);
           const assess = (prompt: string) => runAgentTurn(connected, activeSignal, agentTools.coaching, useTools,
@@ -305,7 +310,8 @@ export function createRealtimeProvider(env: NodeJS.ProcessEnv, connect = connect
           challengeScenarioInstructions(level, goals), (output) => readChallengeScenario(output, goals),
         )),
         assessChallenge: (audio, context) => run(async (connected, activeSignal) => {
-          const transcript = await transcribeLearner(connected, activeSignal, audio);
+          const transcript = typeof audio === 'string' ? audio : await transcribeLearner(connected, activeSignal, audio);
+          if (transcript && (useHttpTranscription || typeof audio === 'string')) sendLearnerText(connected, transcript);
           const result = transcript ? await runAgentTurn(
             connected, activeSignal, agentTools.challengeAssessment, useTools,
             challengeTurnInstructions(context, transcript), readChallengeAssessment,
