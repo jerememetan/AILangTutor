@@ -63,11 +63,27 @@ export function extractAvatarStageDirections(reply: string) {
   };
 }
 
+const laterGesture = /\b(?:next (?:time|turn)|later|from now on|going forward|when(?:ever)?|if|after|until|as soon as|once (?:i|you|we|they|the))\b/i;
+
+export function requestedWaveOrClap(transcript: string): AvatarAction | undefined {
+  const request = transcript.trim().toLowerCase().replace(/[.!?]+$/, '').replace(/[,\s]+/g, ' ')
+    .replace(/^(?:(?:hey|hi|okay|ok|jiwon|please) )+/, '')
+    .replace(/^(?:(?:can|could|would|will) you|i (?:want|would like) you to) /, '')
+    .replace(/^please /, '')
+    .replace(/(?: (?:please|for me|right now|now|again))+$/, '');
+  if (laterGesture.test(request) || /\b(?:and|or|not|never|no|don['’]t)\b/.test(request)) return;
+
+  if (/^wave(?: (?:your hands?|hello|goodbye|at me|cheerfully))?$/.test(request)) return 'wave';
+  if (/^clap(?: (?:your hands|a few times|once|twice))?$/.test(request)) return 'clap';
+  if (/\b(?:word|phrase|sentence|translation)\b/.test(request)) return;
+  const namedGesture = /^(?:do|give(?: me)?) (?:a few|a|another|some|one|the) (?:[a-z-]+ ){0,3}(wave|claps?)$/.exec(request);
+  if (namedGesture) return namedGesture[1] === 'wave' ? 'wave' : 'clap';
+}
+
 export function promisesImmediateAvatarAction(reply: string) {
-  const later = /\b(?:next (?:time|turn)|later|from now on|going forward|when(?:ever)?|if|after|until|as soon as|once (?:i|you|we|they|the))\b/i;
   return reply.split(/[.!?]+/).some((sentence) => {
     // A conditional or future gesture belongs to a later turn.
-    if (later.test(sentence)) return false;
+    if (laterGesture.test(sentence)) return false;
     const commitment = /\bi(?:['’]ll| will)\s+(.+)/i.exec(sentence)?.[1];
     return commitment?.split(/\s+and\s+/i).some((clause) =>
       /^(?:now )?(?:try (?:to )?)?(?:clap|wave|(?:strike|do) (?:a |my )?(?:victory )?pose|(?:(?:do|perform) )?(?:(?:a|another) )?back[ -]?flip|(?:step|move|walk) (?:back |a little )?(?:to (?:the )?)?(?:left|right|cent(?:er|re)))\b/i.test(clause),

@@ -7,7 +7,7 @@ import {
 } from './agent/prompts.ts';
 import type { CoachingContext } from './agent/prompts.ts';
 import { runAgentTurn } from './agent/runTurn.ts';
-import { avatarActionTool, extractAvatarStageDirections, promisesImmediateAvatarAction } from './agent/avatarTools.ts';
+import { avatarActionTool, extractAvatarStageDirections, promisesImmediateAvatarAction, requestedWaveOrClap } from './agent/avatarTools.ts';
 import { agentTools } from './agent/tools.ts';
 import { confirmsWhiteboardWrite, handleWhiteboardCommand, requestsWhiteboardNotes, whiteboardTool } from './agent/whiteboardTools.ts';
 import type { RoomTurn } from './agent/whiteboardTools.ts';
@@ -269,8 +269,9 @@ export function createRealtimeProvider(env: NodeJS.ProcessEnv, connect = connect
               };
             }
           }
+          const requestedGesture = requestedWaveOrClap(transcript);
           let stageDirection = extractAvatarStageDirections(result.english);
-          if (roomTurn && !roomTurn.queuedAvatar && !stageDirection && promisesImmediateAvatarAction(result.english)) {
+          if (roomTurn && !roomTurn.queuedAvatar && !requestedGesture && !stageDirection && promisesImmediateAvatarAction(result.english)) {
             result = await assess(instructions + '\nYou said you would do a gesture, but no action was accepted. Use the avatar tool if you mean to do it now. If you meant later, say so naturally.');
             stageDirection = extractAvatarStageDirections(result.english);
             if (!roomTurn.queuedAvatar && !stageDirection && promisesImmediateAvatarAction(result.english)) {
@@ -278,10 +279,12 @@ export function createRealtimeProvider(env: NodeJS.ProcessEnv, connect = connect
             }
           }
           if (stageDirection) {
-            if (roomTurn && !roomTurn.queuedAvatar) {
-              roomTurn.execute(avatarActionTool.name, JSON.stringify({ action: stageDirection.action }));
-            }
             result = { ...result, english: stageDirection.english || 'Let’s keep going.' };
+          }
+          const gesture = requestedGesture ?? stageDirection?.action;
+          if (roomTurn && !roomTurn.queuedAvatar && gesture) {
+            const action = roomTurn.execute(avatarActionTool.name, JSON.stringify({ action: gesture }));
+            if (!action.ok && requestedGesture) result = { ...result, english: 'Give me a moment.' };
           }
           return { transcript, result };
         }),

@@ -483,6 +483,9 @@ test('plans, uses the whiteboard, and assesses via validated text when Inworld r
   const indirectRequest = 'Could you show me some acrobatics?';
   const playfulMoment = 'I did it! That deserves a tiny celebration.';
   const translationRequest = 'How do you say “do a backflip” in Korean?';
+  const cheerfulWave = 'Can you do a cheerful wave?';
+  const clapRequest = 'Can you clap your hands?';
+  const laterClap = 'Can you clap when I finish the next goal?';
   const firstRequest = 'Hey, can you do a backflip, please?';
   const repeatRequest = 'Can you do another backflip?';
   const commands = [
@@ -525,6 +528,8 @@ test('plans, uses the whiteboard, and assesses via validated text when Inworld r
         output = demonstrated(clips.greeting);
       } else if (transcript === clips.name) {
         output = { ...demonstrated(clips.name), english: finalFeedback + ' *claps*' };
+      } else if (transcript === cheerfulWave || transcript === clapRequest || transcript === laterClap) {
+        output = { ...actionReply, english: 'Here goes!' };
       } else if (transcript === indirectRequest) {
         avatarRequests++;
         if (avatarRequests === 2) {
@@ -633,6 +638,27 @@ test('plans, uses the whiteboard, and assesses via validated text when Inworld r
   }
   const afterTranslation = await say(translationRequest);
   assert.equal(afterTranslation?.status, 'completed');
+
+  const later = await say(laterClap);
+  assert.deepEqual(later, afterTranslation);
+  const wave = await say(cheerfulWave);
+  assert.equal(wave?.name, 'wave');
+  assert.equal(wave.status, 'queued');
+  assert.notEqual(wave.id, afterTranslation?.id);
+
+  transcript = clapRequest;
+  const busy = await handler(turn(session, 'goal-2', clapRequest));
+  assert.equal(busy.status, 200);
+  const busyView = await busy.json() as SessionView;
+  assert.equal(busyView.reply.english, 'Give me a moment.');
+  assert.deepEqual(busyView.roomState.avatar?.action, wave);
+  await acknowledge(wave.id);
+
+  const clap = await say(clapRequest);
+  assert.equal(clap?.name, 'clap');
+  assert.equal(clap.status, 'queued');
+  assert.notEqual(clap.id, wave.id);
+  await acknowledge(clap.id);
 
   transcript = clips.name;
   const finalTurn = await handler(turn(session, 'goal-2', clips.name));

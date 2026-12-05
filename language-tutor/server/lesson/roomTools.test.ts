@@ -1,7 +1,22 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { extractAvatarStageDirections, promisesImmediateAvatarAction } from './agent/avatarTools.ts';
+import { extractAvatarStageDirections, promisesImmediateAvatarAction, requestedWaveOrClap } from './agent/avatarTools.ts';
 import { createRoomTurn, emptyLessonRoom, handleWhiteboardCommand, requestsWhiteboardNotes } from './agent/whiteboardTools.ts';
+
+test('recognizes a direct wave or clap request with modifiers', () => {
+  assert.equal(requestedWaveOrClap('Can you do a cheerful wave?'), 'wave');
+  assert.equal(requestedWaveOrClap('Hey, could you wave at me, please?'), 'wave');
+  assert.equal(requestedWaveOrClap('Can you please clap your hands?'), 'clap');
+  assert.equal(requestedWaveOrClap('Could you give me a few claps?'), 'clap');
+  for (const transcript of [
+    'Can you clap when I get it right?',
+    'Next time, can you wave?',
+    'Can you do a clap and wave?',
+    'Can you not clap?',
+    'Can you give me a sentence with wave?',
+    'How do you say “cheerful wave” in Korean?',
+  ]) assert.equal(requestedWaveOrClap(transcript), undefined, transcript);
+});
 
 test('checks for an immediate avatar promise without treating a future gesture as missing', () => {
   for (const reply of [

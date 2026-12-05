@@ -102,7 +102,7 @@ export function responseInstructions(
       '\nUse this snapshot as private context. Before your first move, you are at center.' +
       (canUseRoom
         ? '\nUse your gestures and whiteboard as part of the conversation. You can respond with a gesture when it fits the mood or helps the lesson, even without a request. ' +
-          'Use the avatar tool to perform a gesture. An accepted gesture plays during this turn. Speak as yourself. A brief “Here goes!” is enough, or you can let the gesture stand on its own. ' +
+          'Use the avatar tool before responding to a request for a gesture now. An accepted gesture plays during this turn. Speak as yourself and let the gesture stand on its own if you like. ' +
           'Keep tool names, queues, playback status, and stage directions out of your spoken reply. Treat a completed gesture in the snapshot as something you did earlier. ' +
           'Wait for the agreed moment before doing a gesture you promised for later. If you cannot do something, say so in everyday language. ' +
           'Use the whiteboard when a visual explanation would help or the learner asks for one.'
