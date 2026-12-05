@@ -46,6 +46,8 @@ function LessonRoom({ tutor, level, back }: { tutor: Tutor; level: LevelId; back
   const [visiblePanel, setVisiblePanel] = useState<'goals' | 'chat' | null>(null);
   const [lessonAudioBeforeChallenge, setLessonAudioBeforeChallenge] = useState<string>();
   const { view, recap, pending } = session;
+  const avatarState = !recap ? view?.roomState?.avatar : undefined;
+  const action = avatarState?.action;
   const challenge = session.challengeVisible && session.challenge?.status !== 'ended' ? session.challenge : null;
   const whiteboard = !challenge && !recap ? view?.roomState?.whiteboard : null;
   const boardOpen = Boolean(whiteboard?.open);
@@ -97,7 +99,10 @@ function LessonRoom({ tutor, level, back }: { tutor: Tutor; level: LevelId; back
     <main className="lesson-room lesson-immersive">
       <div className="lesson-video">
         {backdrop && <img className="lesson-backdrop" src={backdrop} alt="" />}
-        <div className="lesson-avatar"><TutorAvatar tutor={tutor} large mouth={tutorAudio.mouth} /></div>
+        <div className="lesson-avatar" aria-busy={action?.status === 'queued'}>
+          <TutorAvatar tutor={tutor} large framing="stage" mouth={tutorAudio.mouth} avatarState={avatarState}
+            onAvatarActionEnd={session.reportAvatarAction} />
+        </div>
       </div>
       <div className="lesson-heading">
         <Link className="lesson-back" to={back} onClick={(event) => {

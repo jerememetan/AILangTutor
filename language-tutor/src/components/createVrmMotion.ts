@@ -58,7 +58,7 @@ export default function createVrmMotion(avatar: VRM, inPicker = false) {
   stance?.(0);
   avatar.humanoid.update();
 
-  return (elapsed: number, delta: number, mouth: number) => {
+  return (elapsed: number, delta: number, mouth: number, applyAction?: () => void) => {
     const fidget = stance?.(elapsed);
     const swayPhase =
       settings.armSway.periodSeconds > 0
@@ -116,6 +116,7 @@ export default function createVrmMotion(avatar: VRM, inPicker = false) {
     expressions?.setValue('blink', blink);
 
     expressions?.setValue('aa', MathUtils.clamp(mouth, 0, 1));
+    applyAction?.();
     avatar.update(delta);
   };
 }

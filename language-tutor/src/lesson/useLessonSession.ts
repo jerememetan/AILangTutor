@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { emptyChatHistory, updateChatHistory } from './chatHistory';
 import { koreanTutorId } from './lesson-contract';
 import type { ChallengeTurn, ChallengeView, GoalId, LevelId, OpenLesson, Recap, SessionView } from './lesson-contract';
+import type { AvatarActionOutcome, AvatarState } from './room-state';
 
 const endpoint = '/api/lesson/sessions';
 const turnTimeoutMs = 50_000;
@@ -204,6 +205,26 @@ export function useLessonSession(level: LevelId) {
     }
   }
 
+  async function reportAvatarAction(actionId: string, outcome: AvatarActionOutcome) {
+    const session = id.current;
+    const body = JSON.stringify({ id: actionId, outcome });
+    for (let attempt = 0; attempt < 3 && session && id.current === session && !ended.current; attempt++) {
+      try {
+        const response = await fetch(`${endpoint}/${session}/avatar/action`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal: AbortSignal.timeout(4000),
+        });
+        if (response.status >= 400 && response.status < 500) return;
+        const avatar = await readJson<AvatarState>(response);
+        if (id.current !== session || ended.current) return;
+        setView((current) => current?.roomState.avatar?.action.id === actionId
+          ? { ...current, roomState: { ...current.roomState, avatar } } : current);
+        return;
+      } catch {
+        // The acknowledgement is idempotent on the server.
+      }
+    }
+  }
+
   function skipChallengeTurn() {
     if (challengeVisible && challenge?.status === 'active' && challenge.canSkip && !retryAction.current && !roomExpired) {
       void send({ type: 'challenge-turn', id: crypto.randomUUID(), turn: challenge.turn });
@@ -270,7 +291,7 @@ export function useLessonSession(level: LevelId) {
 
   return {
     view, recap, messages: history.messages, pending, error, failedAction, submit, end, challenge, challengeVisible,
-    startChallenge, endChallenge, skipChallengeTurn, setWhiteboardOpen, resumeLesson: () => lessonControl('resume'),
+    startChallenge, endChallenge, skipChallengeTurn, setWhiteboardOpen, reportAvatarAction, resumeLesson: () => lessonControl('resume'),
     recordAgain, canRecordAgain, roomExpired, restartLesson,
     showChallengeResults: () => { if (challenge?.status === 'complete') setChallengeVisible(true); },
     backToLessonRecap: () => setChallengeVisible(false),
