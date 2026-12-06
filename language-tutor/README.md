@@ -72,3 +72,9 @@ Jiwon can choose a gesture from the conversation, such as clapping after a good 
 6. Select **Try a speaking challenge**, complete the two roleplay turns, and show the evidence and examples in the results. Return to the original lesson recap.
 
 `npm run test:lesson` exercises the lesson flow with simulated Inworld and ElevenLabs responses. `npm run build` checks TypeScript and the bundle. Before presenting, try the walkthrough in a browser with the real microphone and both providers configured.
+
+## GitHub regression checks
+
+The **Lesson regression tests** workflow runs on every push and pull request, including pushes to `main` after a merge. The **Lesson tests** job installs the lockfile dependencies with `npm ci` in `language-tutor/`, then runs `npm run test:lesson` on Node.js 24. Provider responses are simulated; no API keys or repository secrets are needed. You can also run the workflow manually from GitHub Actions once it is on the default branch.
+
+To make a passing result mandatory before merging, add **Lesson tests** as a required status check in the protection rule or ruleset for `main`. The workflow itself reports results without changing merge permissions.
