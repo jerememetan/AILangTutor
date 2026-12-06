@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { pcmSampleRate } from '../../src/lesson/lesson-contract.ts';
-import type { LevelId } from '../../src/lesson/lesson-contract.ts';
+import type { LevelId, ToolMode } from '../../src/lesson/lesson-contract.ts';
 import {
   challengeScenarioInstructions, challengeTurnInstructions, coachingInstructions, lessonPlanRequest, planInstructions,
-  whiteboardWriteInstructions,
+  jiwonIdentity, whiteboardWriteInstructions,
 } from './agent/prompts.ts';
 import type { CoachingContext } from './agent/prompts.ts';
 import { runAgentTurn } from './agent/runTurn.ts';
+import { avatarActionTool, extractAvatarStageDirections, promisesImmediateAvatarAction, requestedWaveOrClap } from './agent/avatarTools.ts';
 import { agentTools } from './agent/tools.ts';
 import { confirmsWhiteboardWrite, handleWhiteboardCommand, requestsWhiteboardNotes, whiteboardTool } from './agent/whiteboardTools.ts';
 import type { RoomTurn } from './agent/whiteboardTools.ts';
@@ -33,24 +34,25 @@ const vocabulary = ['안녕하세요', '한글'];
 const hangul = /\p{Script=Hangul}/u;
 const hanOrKana = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 const audioChunkBytes = pcmSampleRate * 2 / 10;
-const writeNotesInstruction = '\nThe learner is asking for visible notes now. Call write_whiteboard with useful Markdown for their request before submitting the spoken reply.';
 const writeNotesTool = whiteboardTool('write_whiteboard');
 const writeNotesStage = { finalTool: writeNotesTool, actions: [], maxTokens: agentTools.coaching.maxTokens };
 
 export type RealtimeRoom = {
+  readonly toolMode: ToolMode;
   plan(level: LevelId): Promise<LessonPlan>;
-  evaluate(audio: Uint8Array, context: CoachingContext, roomTurn?: RoomTurn): Promise<{ transcript: string; result: Assessment | null }>;
+  transcribe(audio: Uint8Array): Promise<string>;
+  evaluate(audio: Uint8Array | string, context: CoachingContext, roomTurn?: RoomTurn): Promise<{ transcript: string; result: Assessment | null }>;
   planChallenge(level: LevelId, goals: ChallengeGoals): Promise<ChallengeScenario>;
-  assessChallenge(audio: Uint8Array, context: ChallengeContext): Promise<{ transcript: string; result: ChallengeAssessment | null }>;
+  assessChallenge(audio: Uint8Array | string, context: ChallengeContext): Promise<{ transcript: string; result: ChallengeAssessment | null }>;
 };
 
 export type RealtimeProvider = {
   room(signal: AbortSignal): RealtimeRoom;
 };
 
-function transcribe(socket: WebSocket, signal: AbortSignal, audio: Uint8Array) {
+async function transcribe(socket: WebSocket, signal: AbortSignal, audio: Uint8Array, reviewOnly = false) {
   let committedId: string | undefined;
-  return exchange(socket, signal, 'speech transcription', (event) => {
+  const transcript = await exchange(socket, signal, 'speech transcription', (event) => {
     if (event.type === 'input_audio_buffer.committed') committedId = event.item_id;
     if (!committedId || event.item_id !== committedId) return;
     if (event.type === 'conversation.item.input_audio_transcription.failed') {
@@ -66,6 +68,9 @@ function transcribe(socket: WebSocket, signal: AbortSignal, audio: Uint8Array) {
     }
     send(socket, { type: 'input_audio_buffer.commit' });
   });
+  // Draft audio must not become conversation history before the learner sends it.
+  if (reviewOnly && committedId) send(socket, { type: 'conversation.item.delete', item_id: committedId });
+  return transcript;
 }
 
 function sendLearnerText(socket: WebSocket, text: string) {
@@ -80,10 +85,10 @@ export function createRealtimeProvider(env: NodeJS.ProcessEnv, connect = connect
   if (!apiKey) return null;
   const useHttpTranscription = env.INWORLD_TRANSCRIPTION_TRANSPORT === 'https';
   const model = env.INWORLD_LESSON_MODEL || 'openai/gpt-6-luna';
-  let useTools = true;
   const session = {
     type: 'realtime',
     model,
+    instructions: jiwonIdentity,
     ...(model === 'openai/gpt-6-luna' && { text_generation_config: { reasoning: { effort: 'NONE' } } }),
     output_modalities: ['text'],
     max_output_tokens: 350,
@@ -135,7 +140,7 @@ export function createRealtimeProvider(env: NodeJS.ProcessEnv, connect = connect
     }
   }
 
-  async function transcribeLearner(socket: WebSocket, signal: AbortSignal, audio: Uint8Array) {
+  async function transcribeLearner(socket: WebSocket, signal: AbortSignal, audio: Uint8Array, reviewOnly = false) {
     if (useHttpTranscription) {
       const wav = encodeWav(audio);
       const automatic = await transcribeHttps(wav, signal);
@@ -148,7 +153,7 @@ export function createRealtimeProvider(env: NodeJS.ProcessEnv, connect = connect
       }
       return '';
     }
-    const transcript = await transcribe(socket, signal, audio);
+    const transcript = await transcribe(socket, signal, audio, reviewOnly);
     // Keep auto-detection for bilingual conversation, but recheck unexpected script before grading.
     if (!hanOrKana.test(transcript)) return transcript;
     try {
@@ -182,6 +187,7 @@ export function createRealtimeProvider(env: NodeJS.ProcessEnv, connect = connect
 
   return {
     room(signal) {
+      let useTools = true;
       let socket: WebSocket | undefined;
       let idleTimer: NodeJS.Timeout | undefined;
       let previous = Promise.resolve();
@@ -205,7 +211,10 @@ export function createRealtimeProvider(env: NodeJS.ProcessEnv, connect = connect
               const connected = socket;
               await exchange(connected, activeSignal, 'WebSocket connection', (event) => event.type === 'session.created' ? true : undefined);
               await exchange(connected, activeSignal, 'session configuration', (event) => event.type === 'session.updated' ? true : undefined,
-                () => send(connected, { type: 'session.update', session }));
+                () => send(connected, { type: 'session.update', session: {
+                  ...session,
+                  ...(useTools && { tools: [agentTools.coaching.finalTool, ...agentTools.coaching.actions] }),
+                } }));
             }
             return await work(socket, activeSignal);
           } catch (error) {
@@ -232,28 +241,36 @@ export function createRealtimeProvider(env: NodeJS.ProcessEnv, connect = connect
       }
 
       return {
+        get toolMode(): ToolMode { return useTools ? 'native' : 'restricted'; },
         async plan(level) {
           try {
             return await planLesson(level);
           } catch (error) {
             if (!(error instanceof ToolCallingRestrictedError) || signal.aborted) throw error;
             // The rejected response may still have pending events. Retry on a fresh connection.
+            console.info('[Verba] Inworld restricted native tool calls for this lesson. Using structured text actions.');
             useTools = false;
             return planLesson(level);
           }
         },
+        transcribe: (audio) => run((connected, activeSignal) => transcribeLearner(connected, activeSignal, audio, true)),
         evaluate: (audio, context, roomTurn) => run(async (connected, activeSignal) => {
-          const transcript = await transcribeLearner(connected, activeSignal, audio);
-          const boardReply = roomTurn && handleWhiteboardCommand(transcript, roomTurn);
-          if (boardReply) return { transcript, result: boardReply };
+          const transcript = typeof audio === 'string' ? audio : await transcribeLearner(connected, activeSignal, audio);
           if (!transcript) return { transcript, result: null };
-          if (useHttpTranscription) sendLearnerText(connected, transcript);
+          if (!useTools && roomTurn) {
+            const boardReply = handleWhiteboardCommand(transcript, roomTurn);
+            if (boardReply) return { transcript, result: boardReply };
+          }
+          if (useHttpTranscription || typeof audio === 'string') sendLearnerText(connected, transcript);
 
-          const requestsNotes = roomTurn && requestsWhiteboardNotes(transcript, context.previousReply.english);
           const instructions = coachingInstructions(context, transcript);
           const assess = (prompt: string) => runAgentTurn(connected, activeSignal, agentTools.coaching, useTools,
             prompt, readAssessment, roomTurn);
-          let result = await assess(instructions + (requestsNotes ? writeNotesInstruction : ''));
+          let result = await assess(instructions);
+          // Native calls have already executed and Jiwon has received their results.
+          if (useTools) return { transcript, result };
+
+          const requestsNotes = roomTurn && requestsWhiteboardNotes(transcript, context.previousReply.english);
           if (roomTurn && !(roomTurn.wroteNotes && roomTurn.snapshot().whiteboard.open) &&
             (requestsNotes || confirmsWhiteboardWrite(result.english))) {
             const write = await runAgentTurn(connected, activeSignal, writeNotesStage, useTools,
@@ -269,6 +286,23 @@ export function createRealtimeProvider(env: NodeJS.ProcessEnv, connect = connect
               };
             }
           }
+          const requestedGesture = requestedWaveOrClap(transcript);
+          let stageDirection = extractAvatarStageDirections(result.english);
+          if (roomTurn && !roomTurn.queuedAvatar && !requestedGesture && !stageDirection && promisesImmediateAvatarAction(result.english)) {
+            result = await assess(instructions + '\nYou said you would do a gesture, but no action was accepted. Use the avatar tool if you mean to do it now. If you meant later, say so naturally.');
+            stageDirection = extractAvatarStageDirections(result.english);
+            if (!roomTurn.queuedAvatar && !stageDirection && promisesImmediateAvatarAction(result.english)) {
+              result = { ...result, english: 'I couldn’t do that just now.' };
+            }
+          }
+          if (stageDirection) {
+            result = { ...result, english: stageDirection.english || 'Let’s keep going.' };
+          }
+          const gesture = requestedGesture ?? stageDirection?.action;
+          if (roomTurn && !roomTurn.queuedAvatar && gesture) {
+            const action = roomTurn.execute(avatarActionTool.name, JSON.stringify({ action: gesture }));
+            if (!action.ok && requestedGesture) result = { ...result, english: 'Give me a moment.' };
+          }
           return { transcript, result };
         }),
         planChallenge: (level, goals) => run((connected, activeSignal) => runAgentTurn(
@@ -276,7 +310,8 @@ export function createRealtimeProvider(env: NodeJS.ProcessEnv, connect = connect
           challengeScenarioInstructions(level, goals), (output) => readChallengeScenario(output, goals),
         )),
         assessChallenge: (audio, context) => run(async (connected, activeSignal) => {
-          const transcript = await transcribeLearner(connected, activeSignal, audio);
+          const transcript = typeof audio === 'string' ? audio : await transcribeLearner(connected, activeSignal, audio);
+          if (transcript && (useHttpTranscription || typeof audio === 'string')) sendLearnerText(connected, transcript);
           const result = transcript ? await runAgentTurn(
             connected, activeSignal, agentTools.challengeAssessment, useTools,
             challengeTurnInstructions(context, transcript), readChallengeAssessment,

@@ -2,20 +2,22 @@ import { useEffect, useRef, useState } from 'react';
 import { emptyChatHistory, updateChatHistory } from './chatHistory';
 import { koreanTutorId } from './lesson-contract';
 import type { ChallengeTurn, ChallengeView, GoalId, LevelId, OpenLesson, Recap, SessionView } from './lesson-contract';
+import type { AvatarActionOutcome, AvatarState } from './room-state';
 
 const endpoint = '/api/lesson/sessions';
 const turnTimeoutMs = 50_000;
 const setupTimeoutMs = 90_000;
 type PendingTurn = { id: string; goal: GoalId | null } & (
-  | { kind: 'speech'; audio: Blob }
+  | { kind: 'speech'; transcript: string; draftId?: string }
   | { kind: 'hint' | 'resume' }
 );
+type MessageDraft = { text: string; draftId?: string; original?: string };
 type LessonAction =
   | { type: 'lesson-turn'; turn: PendingTurn }
   | { type: 'whiteboard'; open: boolean }
   | { type: 'challenge-start' }
   | { type: 'challenge-end' }
-  | { type: 'challenge-turn'; id: string; turn: ChallengeTurn; audio?: Blob };
+  | { type: 'challenge-turn'; id: string; turn: ChallengeTurn; message?: MessageDraft };
 
 function actionRequest(action: LessonAction): { path: string; body?: FormData } {
   if (action.type === 'whiteboard') return { path: action.open ? 'whiteboard/open' : 'whiteboard/close' };
@@ -26,7 +28,10 @@ function actionRequest(action: LessonAction): { path: string; body?: FormData } 
   if (action.type === 'challenge-turn') {
     body.set('turnId', action.id);
     body.set('turn', String(action.turn));
-    if (action.audio) body.set('audio', action.audio, 'learner-audio');
+    if (action.message) {
+      body.set('transcript', action.message.text);
+      if (action.message.draftId) body.set('draftId', action.message.draftId);
+    }
     else body.set('kind', 'skip');
     return { path: 'challenge/turns', body };
   }
@@ -34,7 +39,10 @@ function actionRequest(action: LessonAction): { path: string; body?: FormData } 
   body.set('turnId', id);
   if (goal) body.set('goalId', goal);
   body.set('kind', kind);
-  if (kind === 'speech') body.set('audio', action.turn.audio, 'learner-audio');
+  if (kind === 'speech') {
+    body.set('transcript', action.turn.transcript);
+    if (action.turn.draftId) body.set('draftId', action.turn.draftId);
+  }
   return { path: 'turns', body };
 }
 
@@ -63,10 +71,15 @@ export function useLessonSession(level: LevelId) {
   const [challenge, setChallenge] = useState<ChallengeView | null>(null);
   const [challengeVisible, setChallengeVisible] = useState(false);
   const [pending, setPending] = useState(false);
-  const [canRecordAgain, setCanRecordAgain] = useState(false);
   const [roomExpired, setRoomExpired] = useState(false);
   const [error, setError] = useState('');
+  const [failedReceipt, setFailedReceipt] = useState<{ id: string; outcome: AvatarActionOutcome } | null>(null);
   const [failedAction, setFailedAction] = useState<LessonAction['type'] | null>(null);
+  const [draft, setDraft] = useState<MessageDraft>({ text: '' });
+  const [transcribing, setTranscribing] = useState(false);
+  const [transcriptionFailed, setTranscriptionFailed] = useState(false);
+  const transcription = useRef<AbortController | null>(null);
+  const recordingRetry = useRef<{ audio: Blob; draftId: string } | null>(null);
   const id = useRef<string | null>(null);
   const request = useRef<AbortController | null>(null);
   const retryAction = useRef<LessonAction | null>(null);
@@ -81,6 +94,7 @@ export function useLessonSession(level: LevelId) {
     const close = () => {
       controller.abort();
       request.current?.abort();
+      transcription.current?.abort();
       request.current = null;
       retryAction.current = null;
       if (!id.current) return;
@@ -115,16 +129,15 @@ export function useLessonSession(level: LevelId) {
   }, [entryId, level]);
 
   async function send(action: LessonAction) {
-    if (!id.current || request.current || ended.current) return;
+    if (!id.current || request.current || transcription.current || ended.current) return;
     const controller = new AbortController();
     const timeout = AbortSignal.timeout(turnTimeoutMs);
     request.current = controller;
     setPending(true);
     setError('');
     setFailedAction(null);
-    const recording = action.type === 'challenge-turn' && Boolean(action.audio) ||
+    const messageTurn = action.type === 'challenge-turn' && Boolean(action.message) ||
       action.type === 'lesson-turn' && action.turn.kind === 'speech';
-    setCanRecordAgain(recording);
     retryAction.current = null;
     try {
       const { path, body } = actionRequest(action);
@@ -145,7 +158,7 @@ export function useLessonSession(level: LevelId) {
           if (next.status !== 'ended') updateMessages(next);
         }
       }
-      if (!controller.signal.aborted) setCanRecordAgain(false);
+      if (!controller.signal.aborted && messageTurn) setDraft({ text: '' });
     } catch (reason) {
       if (controller.signal.aborted || ended.current) return;
       if (reason instanceof LessonRequestError && reason.status === 409 && reason.currentView) {
@@ -158,17 +171,17 @@ export function useLessonSession(level: LevelId) {
           setChallengeVisible(current.status !== 'ended');
           if (current.status !== 'ended') updateMessages(current);
         }
-        setCanRecordAgain(false);
+        setDraft((current) => ({ text: current.text }));
         setError(reason.message);
         return;
       }
       const expired = reason instanceof LessonRequestError && reason.status === 404;
-      const canRetry = !(reason instanceof LessonRequestError && [400, 404, 413, 415, 429].includes(reason.status));
+      const canRetry = !(reason instanceof LessonRequestError && [400, 404, 409, 413, 415, 429].includes(reason.status));
       setRoomExpired(expired);
       retryAction.current = canRetry ? action : null;
       setFailedAction(canRetry ? action.type : null);
-      setCanRecordAgain(canRetry && recording);
-      setError(timeout.aborted ? (recording ? 'The turn took too long. Retry it or record again.' : 'That request took too long. Try again.')
+      if (reason instanceof LessonRequestError && reason.status === 409) setDraft((current) => ({ text: current.text }));
+      setError(timeout.aborted ? (messageTurn ? 'Sending took too long. Retry this turn to check whether it was received.' : 'That request took too long. Try again.')
         : reason instanceof Error ? reason.message : 'The turn could not be sent.');
     } finally {
       if (request.current === controller) {
@@ -178,17 +191,67 @@ export function useLessonSession(level: LevelId) {
     }
   }
 
-  function submit(audio?: Blob) {
+  function submit() {
+    if (view?.activeGoal) lessonControl('hint');
+  }
+
+  function submitDraft() {
     // An unacknowledged result may have advanced the server. Resolve it before starting another turn.
-    if (retryAction.current || roomExpired) return;
+    if (retryAction.current || roomExpired || transcribing || !draft.text.trim()) return;
     if (challengeVisible) {
-      if (audio && challenge?.status === 'active') {
-        void send({ type: 'challenge-turn', id: crypto.randomUUID(), turn: challenge.turn, audio });
+      if (challenge?.status === 'active') {
+        void send({ type: 'challenge-turn', id: crypto.randomUUID(), turn: challenge.turn, message: { ...draft } });
       }
-    } else if (view && audio) {
-      void send({ type: 'lesson-turn', turn: { id: crypto.randomUUID(), goal: view.activeGoal, kind: 'speech', audio } });
-    } else if (view?.activeGoal) {
-      lessonControl('hint');
+    } else if (view) {
+      void send({ type: 'lesson-turn', turn: { id: crypto.randomUUID(), goal: view.activeGoal, kind: 'speech', transcript: draft.text, draftId: draft.draftId } });
+    }
+  }
+
+  function discardDraft() {
+    transcription.current?.abort();
+    transcription.current = null;
+    recordingRetry.current = null;
+    setTranscribing(false);
+    setTranscriptionFailed(false);
+    setDraft({ text: '' });
+    setError('');
+  }
+
+  async function transcribeRecording(audio: Blob, draftId: string = crypto.randomUUID()) {
+    if (!id.current || request.current || ended.current || roomExpired || retryAction.current) return;
+    transcription.current?.abort();
+    const controller = new AbortController();
+    const timeout = AbortSignal.timeout(turnTimeoutMs);
+    transcription.current = controller;
+    recordingRetry.current = { audio, draftId };
+    setTranscribing(true);
+    setTranscriptionFailed(false);
+    setDraft({ text: '' });
+    setError('');
+    const body = new FormData();
+    body.set('draftId', draftId);
+    body.set('audio', audio, 'learner-audio');
+    if (challengeVisible && challenge?.status === 'active') body.set('turn', String(challenge.turn));
+    else body.set('goalId', view?.activeGoal ?? '');
+    try {
+      const result = await fetch(`${endpoint}/${id.current}/transcriptions`, {
+        method: 'POST', body, signal: AbortSignal.any([controller.signal, timeout]),
+      }).then(readJson<{ draftId: string; transcript: string }>);
+      if (transcription.current !== controller || controller.signal.aborted || ended.current) return;
+      setDraft({ text: result.transcript, original: result.transcript, draftId: result.draftId });
+      recordingRetry.current = null;
+      if (!result.transcript) setError('Couldn’t hear that clearly. Record again, or type your message.');
+    } catch (reason) {
+      if (controller.signal.aborted || transcription.current !== controller || ended.current) return;
+      setTranscriptionFailed(true);
+      if (reason instanceof LessonRequestError && reason.status === 404) setRoomExpired(true);
+      setError(timeout.aborted ? 'Transcription took too long. Retry it, record again, or type your message.'
+        : reason instanceof Error ? reason.message : 'Couldn’t transcribe that recording.');
+    } finally {
+      if (transcription.current === controller) {
+        transcription.current = null;
+        setTranscribing(false);
+      }
     }
   }
 
@@ -204,6 +267,28 @@ export function useLessonSession(level: LevelId) {
     }
   }
 
+  async function reportAvatarAction(actionId: string, outcome: AvatarActionOutcome) {
+    const session = id.current;
+    setFailedReceipt(null);
+    const body = JSON.stringify({ id: actionId, outcome });
+    for (let attempt = 0; attempt < 3 && session && id.current === session && !ended.current; attempt++) {
+      try {
+        const response = await fetch(`${endpoint}/${session}/avatar/action`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal: AbortSignal.timeout(4000),
+        });
+        if (response.status >= 400 && response.status < 500) break;
+        const avatar = await readJson<AvatarState>(response);
+        if (id.current !== session || ended.current) return;
+        setView((current) => current?.roomState.avatar?.action.id === actionId
+          ? { ...current, roomState: { ...current.roomState, avatar } } : current);
+        return;
+      } catch {
+        // The acknowledgement is idempotent on the server.
+      }
+    }
+    if (session && id.current === session && !ended.current) setFailedReceipt({ id: actionId, outcome });
+  }
+
   function skipChallengeTurn() {
     if (challengeVisible && challenge?.status === 'active' && challenge.canSkip && !retryAction.current && !roomExpired) {
       void send({ type: 'challenge-turn', id: crypto.randomUUID(), turn: challenge.turn });
@@ -212,23 +297,14 @@ export function useLessonSession(level: LevelId) {
 
   function startChallenge() {
     if (view && !view.activeGoal && !recap && !challenge && !retryAction.current && !roomExpired) {
+      discardDraft();
       void send({ type: 'challenge-start' });
     }
   }
 
-  function recordAgain() {
-    if (!canRecordAgain) return;
-    request.current?.abort();
-    request.current = null;
-    retryAction.current = null;
-    setPending(false);
-    setCanRecordAgain(false);
-    setFailedAction(null);
-    setError('');
-  }
-
   function restartLesson() {
     if (!roomExpired) return;
+    discardDraft();
     setView(null);
     setHistory(emptyChatHistory);
     setChallenge(null);
@@ -240,6 +316,7 @@ export function useLessonSession(level: LevelId) {
 
   function endChallenge() {
     if (challenge?.status !== 'active') return;
+    discardDraft();
     request.current?.abort();
     request.current = null;
     setChallenge({ status: 'ended' });
@@ -250,13 +327,13 @@ export function useLessonSession(level: LevelId) {
   function end() {
     if (ended.current) return;
     ended.current = true;
+    discardDraft();
     request.current?.abort();
     request.current = null;
     retryAction.current = null;
     setPending(false);
     setError('');
     setFailedAction(null);
-    setCanRecordAgain(false);
     setRoomExpired(false);
     setChallengeVisible(false);
     setChallenge(null);
@@ -269,9 +346,21 @@ export function useLessonSession(level: LevelId) {
   }
 
   return {
+    draft, transcribing, transcriptionFailed, transcribeRecording, submitDraft, discardDraft,
+    setDraftText: (text: string) => {
+      if (request.current || transcription.current || retryAction.current || ended.current) return;
+      recordingRetry.current = null;
+      setTranscriptionFailed(false);
+      setDraft((current) => ({ ...current, text }));
+      setError('');
+    },
+    retryTranscription: () => {
+      const clip = recordingRetry.current;
+      if (clip) void transcribeRecording(clip.audio, clip.draftId);
+    },
     view, recap, messages: history.messages, pending, error, failedAction, submit, end, challenge, challengeVisible,
-    startChallenge, endChallenge, skipChallengeTurn, setWhiteboardOpen, resumeLesson: () => lessonControl('resume'),
-    recordAgain, canRecordAgain, roomExpired, restartLesson,
+    failedReceipt, startChallenge, endChallenge, skipChallengeTurn, setWhiteboardOpen, reportAvatarAction, resumeLesson: () => lessonControl('resume'),
+    roomExpired, restartLesson,
     showChallengeResults: () => { if (challenge?.status === 'complete') setChallengeVisible(true); },
     backToLessonRecap: () => setChallengeVisible(false),
     retry: () => {

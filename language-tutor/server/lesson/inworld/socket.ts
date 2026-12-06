@@ -97,7 +97,7 @@ export function exchange<T>(
 
 export function requestOutput(
   socket: WebSocket, signal: AbortSignal, stage: string, tools: FunctionTool[],
-  instructions: string, maxTokens: number,
+  instructions: string, maxTokens: number, inheritSessionTools: boolean,
 ) {
   const requestId = randomUUID();
   let responseId: string | undefined;
@@ -138,7 +138,8 @@ export function requestOutput(
     type: 'response.create',
     response: {
       output_modalities: ['text'],
-      ...(tools.length ? { tool_choice: 'required', tools } : {}),
+      ...(tools.length ? { tool_choice: 'required' } : {}),
+      ...(tools.length && !inheritSessionTools ? { tools } : {}),
       max_output_tokens: maxTokens,
       metadata: { request_id: requestId },
       instructions,

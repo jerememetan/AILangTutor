@@ -58,10 +58,12 @@ const scenario: ChallengeScenario = {
   ],
 };
 const lessonRoom: RealtimeRoom = {
+  toolMode: 'native',
+  async transcribe(audio) { return new TextDecoder().decode(audio).replace(/\0+$/, '').trim(); },
   async plan(level) { return readLessonPlan(JSON.stringify(modelAgenda(level)), level); },
   async planChallenge() { return scenario; },
   async assessChallenge(audio) {
-    const transcript = new TextDecoder().decode(audio).replace(/\0+$/, '').trim();
+    const transcript = typeof audio === 'string' ? audio : new TextDecoder().decode(audio).replace(/\0+$/, '').trim();
     if (!transcript) return { transcript, result: null };
     if (transcript === clips.help) return { transcript, result: { verdict: 'question', evidence: null } };
     if (transcript === "I don't know") return { transcript, result: { verdict: 'practice', evidence: null } };
@@ -71,7 +73,7 @@ const lessonRoom: RealtimeRoom = {
     return { transcript, result: { verdict: 'demonstrated', evidence: transcript } };
   },
   async evaluate(audio) {
-    const transcript = new TextDecoder().decode(audio).replace(/\0+$/, '').trim();
+    const transcript = typeof audio === 'string' ? audio : new TextDecoder().decode(audio).replace(/\0+$/, '').trim();
     if (!transcript) return { transcript, result: null };
     if (transcript === clips.help) {
       return {
@@ -140,6 +142,117 @@ function turn(session: Awaited<ReturnType<typeof enter>>, goal: GoalId | null, a
 type TestSession = Awaited<ReturnType<typeof enter>>;
 type TestHandler = ReturnType<typeof createLessonHandler>;
 
+function reviewRequest(session: TestSession, text = clips.greeting, challengeTurn?: ChallengeTurn, draftId = randomUUID()) {
+  const body = new FormData();
+  body.set('draftId', draftId);
+  if (challengeTurn) body.set('turn', String(challengeTurn));
+  else body.set('goalId', session.view.activeGoal ?? '');
+  body.set('audio', transcriptAudio(text), 'answer');
+  return new Request(`${base}/${session.sessionId}/transcriptions`, {
+    method: 'POST', headers: { Cookie: session.cookie }, body,
+  });
+}
+
+function confirmedRequest(session: TestSession, text: string, draftId?: string, challengeTurn?: ChallengeTurn, turnId = randomUUID()) {
+  const body = new FormData();
+  body.set('turnId', turnId);
+  body.set('transcript', text);
+  if (draftId) body.set('draftId', draftId);
+  if (challengeTurn) body.set('turn', String(challengeTurn));
+  else {
+    if (session.view.activeGoal) body.set('goalId', session.view.activeGoal);
+    body.set('kind', 'speech');
+  }
+  return new Request(`${base}/${session.sessionId}/${challengeTurn ? 'challenge/turns' : 'turns'}`, {
+    method: 'POST', headers: { Cookie: session.cookie }, body,
+  });
+}
+
+test('transcription waits for confirmation, caches retries, and unchanged recorded speech can advance', async () => {
+  let assessments = 0;
+  let transcriptions = 0;
+  const handler = createLessonHandler(fixtureProvider(() => ({
+    async transcribe(audio) { transcriptions++; return lessonRoom.transcribe(audio); },
+    async evaluate(input, context) { assessments++; return lessonRoom.evaluate(input, context); },
+  })), fixtureVoice);
+  const session = await enter(handler);
+  const draftId = randomUUID();
+  for (let i = 0; i < 2; i++) {
+    const response = await handler(reviewRequest(session, clips.greeting, undefined, draftId));
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { draftId, transcript: clips.greeting });
+  }
+  assert.equal(transcriptions, 1);
+  assert.equal(assessments, 0);
+  const turnId = randomUUID();
+  for (let i = 0; i < 2; i++) {
+    const response = await handler(confirmedRequest(session, clips.greeting, draftId, undefined, turnId));
+    assert.equal(response.status, 200);
+    const view = await response.json() as SessionView;
+    assert.equal(view.activeGoal, 'goal-2');
+    assert.equal(view.completed.length, 1);
+    assert.equal(view.transcript, clips.greeting);
+  }
+  assert.equal(assessments, 1);
+});
+
+test('typed and edited answers reach the tutor but do not demonstrate speaking', async () => {
+  for (const editRecording of [false, true]) {
+    const handler = createLessonHandler(fixtureProvider(), fixtureVoice);
+    const session = await enter(handler);
+    let draftId: string | undefined;
+    if (editRecording) {
+      const response = await handler(reviewRequest(session));
+      assert.equal(response.status, 200);
+      draftId = (await response.json()).draftId;
+    }
+    const response = await handler(confirmedRequest(session, clips.name, draftId));
+    assert.equal(response.status, 200);
+    const view = await response.json() as SessionView;
+    assert.equal(view.activeGoal, 'goal-1');
+    assert.equal(view.completed.length, 0);
+    assert.equal(view.transcript, clips.name);
+    assert.match(view.reply.english, /aloud/i);
+  }
+});
+
+test('confirmed messages reject blank, oversized, unknown, stale, and foreign receipts', async () => {
+  const handler = createLessonHandler(fixtureProvider(), fixtureVoice);
+  const session = await enter(handler);
+  for (const text of ['   ', 'a'.repeat(1501)]) {
+    assert.equal((await handler(confirmedRequest(session, text))).status, 400);
+  }
+  assert.equal((await handler(confirmedRequest(session, clips.greeting, randomUUID()))).status, 409);
+  const response = await handler(reviewRequest(session));
+  assert.equal(response.status, 200);
+  const { draftId } = await response.json();
+  const other = await enter(handler);
+  assert.equal((await handler(confirmedRequest(other, clips.greeting, draftId))).status, 409);
+  assert.equal((await handler(confirmedRequest(session, clips.greeting, draftId))).status, 200);
+  session.view.activeGoal = 'goal-2';
+  assert.equal((await handler(confirmedRequest(session, clips.greeting, draftId))).status, 409);
+});
+
+test('challenge review keeps written practice on the same prompt and advances only on confirmed speech', async () => {
+  const handler = createLessonHandler(fixtureProvider(), fixtureVoice);
+  const session = await enter(handler);
+  await finishLesson(handler, session);
+  assert.equal((await handler(challengeRequest(session, 'start'))).status, 200);
+  const typed = await handler(confirmedRequest(session, clips.greeting, undefined, 1));
+  assert.equal(typed.status, 200);
+  const practice = await typed.json();
+  assert.equal(practice.turn, 1);
+  assert.match(practice.reply.english, /aloud/i);
+  assert.equal(practice.canSkip, undefined);
+  const response = await handler(reviewRequest(session, clips.greeting, 1));
+  assert.equal(response.status, 200);
+  const { draftId } = await response.json();
+  const spoken = await handler(confirmedRequest(session, clips.greeting, draftId, 1));
+  assert.equal(spoken.status, 200);
+  assert.equal((await spoken.json()).turn, 2);
+  assert.equal((await handler(confirmedRequest(session, clips.greeting, draftId, 2))).status, 409);
+});
+
 function challengeRequest(session: TestSession, action: string, body?: FormData) {
   return new Request(base + '/' + session.sessionId + '/challenge/' + action, {
     method: 'POST', headers: { Cookie: session.cookie }, body,
@@ -171,6 +284,8 @@ type ClientEvent = {
   type: string;
   session?: {
     model: string;
+    instructions: string;
+    tools?: { name: string }[];
     output_modalities: string[];
     text_generation_config?: { reasoning: { effort: string } };
     audio: { input: { turn_detection: unknown; transcription: { prompts: string[] } }; output?: unknown };
@@ -189,6 +304,7 @@ type ClientEvent = {
 
 class FakeInworldSocket extends EventTarget {
   readyState: number = WebSocket.OPEN;
+  sessionTools: { name: string }[] = [];
   onSend: (event: ClientEvent) => void;
 
   constructor(onSend: (socket: FakeInworldSocket, event: ClientEvent) => void) {
@@ -197,7 +313,11 @@ class FakeInworldSocket extends EventTarget {
     queueMicrotask(() => this.emit({ type: 'session.created' }));
   }
 
-  send(data: string) { queueMicrotask(() => this.onSend(JSON.parse(data))); }
+  send(data: string) {
+    const event: ClientEvent = JSON.parse(data);
+    if (event.session?.tools) this.sessionTools = event.session.tools;
+    queueMicrotask(() => this.onSend(event));
+  }
 
   emit(event: object) {
     this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(event) }));
@@ -216,7 +336,7 @@ function sendTranscript(socket: FakeInworldSocket, text: string) {
 }
 
 function sendToolResult(socket: FakeInworldSocket, request: ClientEvent, result: object) {
-  const name = request.response?.tools?.[0].name;
+  const name = (request.response?.tools ?? socket.sessionTools)[0]?.name;
   const response = { id: name, metadata: request.response?.metadata };
   socket.emit({ type: 'response.created', response });
   socket.emit({
@@ -227,6 +347,71 @@ function sendToolResult(socket: FakeInworldSocket, request: ClientEvent, result:
 }
 
 const pcmClip = new Blob([new Uint8Array(minPcmBytes)], { type: pcmAudioType });
+
+test('Inworld review removes draft audio from context and assesses only the confirmed text', async () => {
+  const controller = new AbortController();
+  const sent: ClientEvent[] = [];
+  const provider = createRealtimeProvider({ INWORLD_API_KEY: 'fake' }, () =>
+    new FakeInworldSocket((socket, event) => {
+      sent.push(event);
+      if (event.type === 'session.update') socket.emit({ type: 'session.updated' });
+      if (event.type === 'input_audio_buffer.commit') sendTranscript(socket, clips.greeting);
+      if (event.type === 'response.create') {
+        assert.match(event.response?.instructions ?? '', /제 이름은 제레미예요/);
+        sendToolResult(socket, event, demonstrated(clips.name));
+      }
+    }) as unknown as WebSocket);
+  assert.ok(provider);
+  try {
+    const room = provider.room(controller.signal);
+    assert.equal(await room.transcribe(new Uint8Array(minPcmBytes)), clips.greeting);
+    // Flush the fake socket's queued send event, just as the real socket sends in order.
+    await Promise.resolve();
+    assert.equal(sent.filter((event) => event.type === 'response.create').length, 0);
+    assert.deepEqual(sent.find((event) => event.type === 'conversation.item.delete'), {
+      type: 'conversation.item.delete', item_id: 'current-turn',
+    });
+    const plan = readLessonPlan(JSON.stringify(modelAgenda('beginner')), 'beginner');
+    const result = await room.evaluate(clips.name, {
+      goal: plan.goals[0], level: 'beginner', previousReply: { english: 'Try a greeting.', korean: null, prompt: '' },
+      discussing: false, recentDialogue: [],
+    });
+    assert.equal(result.transcript, clips.name);
+    assert.equal(sent.filter((event) => event.type === 'input_audio_buffer.commit').length, 1);
+    assert.ok(sent.some((event) => event.item?.content?.some((part) => part.type === 'input_text' && part.text === clips.name)));
+  } finally {
+    controller.abort();
+  }
+});
+
+test('transcription failure is retryable, silence can be edited, and ending cancels a pending draft', async () => {
+  let fail = true;
+  const handler = createLessonHandler(fixtureProvider(() => ({
+    async transcribe() {
+      if (fail) throw new Error('STT unavailable');
+      return '';
+    },
+    async evaluate() { throw new Error('A draft must never be assessed'); },
+  })), fixtureVoice);
+  const session = await enter(handler);
+  const draftId = randomUUID();
+  assert.equal((await handler(reviewRequest(session, '', undefined, draftId))).status, 502);
+  fail = false;
+  const retry = await handler(reviewRequest(session, '', undefined, draftId));
+  assert.equal(retry.status, 200);
+  assert.deepEqual(await retry.json(), { draftId, transcript: '' });
+
+  let release!: (text: string) => void;
+  const slowHandler = createLessonHandler(fixtureProvider(() => ({
+    transcribe: () => new Promise<string>((resolve) => { release = resolve; }),
+  })), fixtureVoice);
+  const slowSession = await enter(slowHandler);
+  const pending = slowHandler(reviewRequest(slowSession));
+  while (!release) await new Promise((resolve) => setImmediate(resolve));
+  await slowHandler(new Request(`${base}/${slowSession.sessionId}/end`, { method: 'POST', headers: { Cookie: slowSession.cookie } }));
+  release(clips.greeting);
+  assert.equal((await pending).status, 409);
+});
 
 function whiteboardRequest(session: TestSession, action: 'open' | 'close', cookie = session.cookie) {
   return new Request(`${base}/${session.sessionId}/whiteboard/${action}`, {
@@ -242,6 +427,9 @@ test('Inworld gets results for distinct room tools and the latest state after th
   const help = {
     verdict: 'side-question', evidence: null, english: 'Here is a polite greeting.', korean: null, gaveExample: false,
   };
+  const clapPreference = 'Hey next time can you clap when i do well.';
+  const clapAcknowledgement = 'Sure, I’ll clap when you do well.';
+  const decline = 'Can you clap your hands?';
   let transcript = '';
   let roomRequests = 0;
   type Call = { name: string; id: string; args: object };
@@ -250,7 +438,10 @@ test('Inworld gets results for distinct room tools and the latest state after th
   let expectedAfter: SessionView['roomState'] | undefined;
   const provider = createRealtimeProvider({ INWORLD_API_KEY: 'fake' }, () =>
     new FakeInworldSocket((socket, message) => {
-      if (message.type === 'session.update') socket.emit({ type: 'session.updated' });
+      if (message.type === 'session.update') {
+        assert.match(message.session?.instructions ?? '', /animated figure on screen is you/);
+        socket.emit({ type: 'session.updated' });
+      }
       if (message.type === 'input_audio_buffer.commit') sendTranscript(socket, transcript);
       if (message.item?.type === 'function_call_output' && message.item.call_id && message.item.output) {
         results.set(message.item.call_id, JSON.parse(message.item.output));
@@ -262,15 +453,25 @@ test('Inworld gets results for distinct room tools and the latest state after th
       }
       if (!batch.length) {
         if (expectedAfter) assert.ok(message.response.instructions.includes(JSON.stringify(expectedAfter)));
+        if (results.has('celebrate')) assert.match(message.response.instructions, /Speak as yourself/);
         expectedAfter = undefined;
-        sendToolResult(socket, message, transcript === clips.greeting ? demonstrated(clips.greeting) : help);
+        const result = transcript === clapPreference
+          ? { ...help, verdict: 'discussion', english: clapAcknowledgement }
+          : transcript === decline ? { ...help, verdict: 'discussion', english: 'Let’s try this one quietly.' }
+          : transcript === clips.greeting ? demonstrated(clips.greeting) : help;
+        sendToolResult(socket, message, result);
         return;
       }
       roomRequests++;
-      assert.deepEqual(message.response.tools?.map(({ name }) => name), [
+      assert.equal(message.response.tools, undefined, 'coaching uses the tools registered on the session');
+      assert.deepEqual(socket.sessionTools.map(({ name }) => name), [
         'assess_speaking_goal', 'get_room_state', 'show_whiteboard', 'write_whiteboard', 'hide_whiteboard',
+        'play_avatar_action',
       ]);
       if (expectedBefore) assert.ok(message.response.instructions.includes(JSON.stringify(expectedBefore)));
+      if (batch.some(({ id }) => id === 'celebrate')) {
+        assert.ok(message.response.instructions.includes(JSON.stringify(clapPreference)));
+      }
       const response = { id: randomUUID(), metadata: message.response.metadata };
       socket.emit({ type: 'response.created', response });
       // Arguments can finish out of order. Replay by the provider's output index.
@@ -324,7 +525,7 @@ test('Inworld gets results for distinct room tools and the latest state after th
   batch = [{ name: 'show_whiteboard', id: 'reopen', args: {} }];
   expectedBefore = closed;
   expectedAfter = written;
-  assert.deepEqual((await say('Reopen the whiteboard.')).roomState, written);
+  assert.deepEqual((await say('Open the whiteboard.')).roomState, written);
   assert.deepEqual(results.get('reopen'), { ok: true, roomState: written });
   assert.equal(roomRequests, 3);
 
@@ -332,7 +533,68 @@ test('Inworld gets results for distinct room tools and the latest state after th
   assert.match(recall.reply.english, /try it once more from memory/);
   assert.equal(recall.completed.length, 0);
   assert.deepEqual(recall.roomState, closed);
-  assert.equal((await say(clips.greeting)).activeGoal, 'goal-2');
+
+  const quiet = await say(decline);
+  assert.equal(quiet.reply.english, 'Let’s try this one quietly.');
+  assert.equal(quiet.roomState.avatar, undefined);
+
+  const preference = await say(clapPreference);
+  assert.equal(preference.reply.english, clapAcknowledgement);
+  assert.equal(preference.roomState.avatar, undefined);
+
+  // The model can use that preference on a later successful answer.
+  batch = [{ name: 'play_avatar_action', id: 'celebrate', args: { action: 'clap' } }];
+  const celebrated = await say(clips.greeting);
+  assert.equal(celebrated.toolMode, 'native');
+  assert.deepEqual(celebrated.roomCalls, [{ name: 'play_avatar_action', source: 'native' }]);
+  assert.equal(celebrated.replyActionId, celebrated.roomState.avatar?.action.id);
+  assert.equal(celebrated.activeGoal, 'goal-2');
+  assert.equal(celebrated.completed[0]?.quote, clips.greeting);
+  assert.equal(celebrated.roomState.avatar?.action.name, 'clap');
+  assert.equal(celebrated.roomState.avatar.action.status, 'queued');
+  assert.deepEqual(results.get('celebrate'), { ok: true, roomState: celebrated.roomState });
+});
+
+test('records avatar playback once, preserves it on retries, and shows the model the confirmed position', async () => {
+  let seenPosition: unknown;
+  const handler = createLessonHandler(fixtureProvider(() => ({
+    async evaluate(_audio, _context, roomTurn) {
+      assert.ok(roomTurn);
+      const state = roomTurn.snapshot();
+      seenPosition = state.avatar?.position;
+      if (!state.avatar) {
+        assert.equal(roomTurn.execute('play_avatar_action', '{"action":"step_left"}').ok, true);
+        assert.equal(roomTurn.execute('play_avatar_action', '{"action":"clap"}').ok, false);
+      }
+      return { transcript: 'What can you do on the stage?', result: {
+        verdict: 'discussion', english: 'I can step to the left.', korean: null, evidence: null, gaveExample: false,
+      } };
+    },
+  })), fixtureVoice);
+  const session = await enter(handler);
+  const turnId = randomUUID();
+  const speak = (id: string) => handler(turn(session, 'goal-1', 'Step left', id));
+  const accepted = await (await speak(turnId)).json() as SessionView;
+  assert.ok(accepted.roomState.avatar);
+  const { action } = accepted.roomState.avatar;
+  assert.equal(action.status, 'queued');
+  assert.equal(accepted.roomState.avatar.position, 'center');
+  const acknowledge = (outcome: string, cookie = session.cookie) => handler(new Request(`${base}/${session.sessionId}/avatar/action`, {
+    method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ id: action.id, outcome }),
+  }));
+  assert.equal((await acknowledge('completed', '')).status, 404);
+  assert.equal((await acknowledge('maybe')).status, 400);
+  const expected = { position: 'left', action: { ...action, status: 'completed' } };
+  assert.deepEqual(await (await acknowledge('completed')).json(), expected);
+  assert.deepEqual(await (await acknowledge('unavailable')).json(), expected);
+  const retry = await (await speak(turnId)).json() as SessionView;
+  assert.deepEqual(retry.roomState.avatar, expected);
+  const next = await (await speak(randomUUID())).json() as SessionView;
+  assert.equal(seenPosition, 'left');
+  assert.deepEqual(next.roomState.avatar, expected);
+  assert.equal(retry.replyActionId, action.id);
+  assert.equal(next.replyActionId, undefined);
+  assert.deepEqual(next.roomCalls, []);
 });
 
 test('reading the whiteboard does not discard a demonstrated answer', async () => {
@@ -415,12 +677,41 @@ test('plans, uses the whiteboard, and assesses via validated text when Inworld r
   let toolRequests = 0;
   let transcript = 'Please open the whiteboard and write a note.';
   const markdown = '## Saying hello';
+  const finalFeedback = 'Nice work! You introduced your name politely.';
   let boardRequests = 0;
+  let avatarRequests = 0;
+  let pauseTranscription: ((resume: () => void) => void) | undefined;
+  const indirectRequest = 'Could you show me some acrobatics?';
+  const playfulMoment = 'I did it! That deserves a tiny celebration.';
+  const translationRequest = 'How do you say “do a backflip” in Korean?';
+  const cheerfulWave = 'Can you do a cheerful wave?';
+  const clapRequest = 'Can you clap your hands?';
+  const laterClap = 'Can you clap when I finish the next goal?';
+  const firstRequest = 'Hey, can you do a backflip, please?';
+  const repeatRequest = 'Can you do another backflip?';
+  const commands = [
+    ["You didn't do one. Do one, please.", 'backflip'],
+    ['One more time, please.', 'backflip'],
+    ['Again!', 'backflip'],
+    ["I didn't see it. How about clapping? Can you try clapping?", 'clap'],
+    ['Can you wave your hands?', 'wave'],
+    ['Could you strike a victory pose?', 'victory_pose'],
+    ['Jiwon, step to the left for me.', 'step_left'],
+    [playfulMoment, 'backflip'],
+  ];
+  const actions = new Map([...commands, [firstRequest, 'backflip'], [repeatRequest, 'backflip']]);
+  let actionSubmitted = false;
+  const actionReply = { verdict: 'discussion', evidence: null, english: 'You got it!', korean: null, gaveExample: false };
   const provider = createRealtimeProvider({ INWORLD_API_KEY: 'fake' }, () => {
     connections++;
     return new FakeInworldSocket((socket, event) => {
       if (event.type === 'session.update') socket.emit({ type: 'session.updated' });
-      if (event.type === 'input_audio_buffer.commit') sendTranscript(socket, transcript);
+      if (event.type === 'input_audio_buffer.commit') {
+        actionSubmitted = false;
+        const finish = () => sendTranscript(socket, transcript);
+        if (pauseTranscription) pauseTranscription(finish);
+        else finish();
+      }
       if (event.type !== 'response.create' || !event.response) return;
       assert.ok(event.response.max_output_tokens <= 1000);
       if (event.response.tools) {
@@ -436,9 +727,38 @@ test('plans, uses the whiteboard, and assesses via validated text when Inworld r
         output = modelAgenda('beginner');
       } else if (transcript === clips.greeting) {
         output = demonstrated(clips.greeting);
+      } else if (transcript === clips.name) {
+        output = { ...demonstrated(clips.name), english: finalFeedback + ' *claps*' };
+      } else if (transcript === cheerfulWave || transcript === clapRequest || transcript === laterClap) {
+        output = { ...actionReply, english: 'Here goes!' };
+      } else if (transcript === indirectRequest) {
+        avatarRequests++;
+        if (avatarRequests === 2) {
+          assert.match(instructions, /You said you would do a gesture, but no action was accepted/);
+          output = { roomActions: [{ name: 'play_avatar_action', arguments: { action: 'backflip' } }] };
+        } else {
+          if (avatarRequests === 3) assert.match(instructions, /"name":"backflip","status":"queued"/);
+          output = { verdict: 'discussion', evidence: null, english: "Sure, I'll try a backflip!", korean: null, gaveExample: false };
+        }
+      } else if (actions.has(transcript)) {
+        const action = actions.get(transcript);
+        assert.match(instructions, /gesture when it fits the mood/);
+        assert.ok(instructions.includes(JSON.stringify(transcript)));
+        if (!actionSubmitted && transcript === repeatRequest) {
+          assert.match(instructions, /"name":"backflip","status":"completed"/);
+        }
+        if (actionSubmitted) {
+          assert.match(instructions, new RegExp(`"name":"${action}","status":"queued"`));
+          assert.match(instructions, /Keep tool names, queues, playback status, and stage directions out of your spoken reply/);
+          output = actionReply;
+        } else {
+          output = { roomActions: [{ name: 'play_avatar_action', arguments: { action } }] };
+          actionSubmitted = true;
+        }
+      } else if (transcript === translationRequest) {
+        output = actionReply;
       } else if (++boardRequests === 1) {
         assert.match(instructions, /"roomActions"/);
-        assert.match(instructions, /asking for visible notes now/);
         output = { verdict: 'discussion', evidence: null, english: 'I’ll put a note on the whiteboard.', korean: null, gaveExample: false };
       } else if (boardRequests === 2) {
         assert.match(instructions, /Write the requested lesson notes on the whiteboard now/);
@@ -459,10 +779,12 @@ test('plans, uses the whiteboard, and assesses via validated text when Inworld r
   const session = await enter(handler);
   assert.equal(session.view.agenda.goals.length, 2);
   const combinedRequest = transcript;
+  assert.equal(session.view.toolMode, 'restricted');
   transcript = 'Um, actually can you open up the whiteboard?';
   const opened = await handler(turn(session, 'goal-1', transcript));
   assert.equal(opened.status, 200);
   const openedView = await opened.json() as SessionView;
+  assert.deepEqual(openedView.roomCalls, [{ name: 'show_whiteboard', source: 'server' }]);
   assert.deepEqual(openedView.roomState.whiteboard, { open: true, notes: null });
   assert.equal(openedView.reply.english, 'The whiteboard is open.');
   assert.equal(openedView.activeGoal, 'goal-1');
@@ -482,6 +804,81 @@ test('plans, uses the whiteboard, and assesses via validated text when Inworld r
   assert.equal((await answer.json() as SessionView).activeGoal, 'goal-2');
   assert.equal(connections, 2);
   assert.equal(toolRequests, 1);
+  async function say(request: string) {
+    transcript = request;
+    const response = await handler(turn(session, 'goal-2', request));
+    assert.equal(response.status, 200, request);
+    return (await response.json() as SessionView).roomState.avatar?.action;
+  }
+  async function acknowledge(id: string) {
+    const receipt = await handler(new Request(`${base}/${session.sessionId}/avatar/action`, {
+      method: 'POST', headers: { Cookie: session.cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, outcome: 'completed' }),
+    }));
+    assert.equal(receipt.status, 200);
+  }
+
+  const firstFlip = await say(firstRequest);
+  assert.equal(firstFlip?.name, 'backflip');
+  assert.equal(firstFlip.status, 'queued');
+  const transcription = new Promise<() => void>((resolve) => { pauseTranscription = resolve; });
+  const nextFlip = say(repeatRequest);
+  const finishTranscription = await transcription;
+  await acknowledge(firstFlip.id);
+  pauseTranscription = undefined;
+  finishTranscription();
+  const secondFlip = await nextFlip;
+  assert.equal(secondFlip?.name, 'backflip');
+  assert.equal(secondFlip.status, 'queued');
+  assert.notEqual(secondFlip.id, firstFlip.id);
+  await acknowledge(secondFlip.id);
+
+  for (const [request, expected] of [...commands, [indirectRequest, 'backflip']]) {
+    const action = await say(request);
+    assert.equal(action?.name, expected, request);
+    assert.equal(action.status, 'queued', request);
+    await acknowledge(action.id);
+  }
+  const afterTranslation = await say(translationRequest);
+  assert.equal(afterTranslation?.status, 'completed');
+
+  const later = await say(laterClap);
+  assert.deepEqual(later, afterTranslation);
+  const wave = await say(cheerfulWave);
+  assert.equal(wave?.name, 'wave');
+  assert.equal(wave.status, 'queued');
+  assert.notEqual(wave.id, afterTranslation?.id);
+
+  transcript = clapRequest;
+  const busy = await handler(turn(session, 'goal-2', clapRequest));
+  assert.equal(busy.status, 200);
+  const busyView = await busy.json() as SessionView;
+  assert.equal(busyView.roomCalls[0].source, 'server');
+  assert.match(busyView.roomCalls[0].error ?? '', /already performing/);
+  assert.equal(busyView.reply.english, 'Give me a moment.');
+  assert.deepEqual(busyView.roomState.avatar?.action, wave);
+  await acknowledge(wave.id);
+
+  const clap = await say(clapRequest);
+  assert.equal(clap?.name, 'clap');
+  assert.equal(clap.status, 'queued');
+  assert.notEqual(clap.id, wave.id);
+  await acknowledge(clap.id);
+
+  transcript = clips.name;
+  const finalTurn = await handler(turn(session, 'goal-2', clips.name));
+  assert.equal(finalTurn.status, 200);
+  const finished = await finalTurn.json() as SessionView;
+  assert.equal(finished.activeGoal, null);
+  assert.equal(finished.completed.length, 2);
+  assert.equal(finished.reply.english, finalFeedback + ' You finished all your speaking goals for this lesson.');
+  const finalAction = finished.roomState.avatar?.action;
+  assert.equal(finalAction?.name, 'clap');
+  assert.equal(finalAction.status, 'queued');
+  await acknowledge(finalAction.id);
+
+  assert.equal(avatarRequests, 3);
+  assert.equal(boardRequests, 3);
 });
 
 test('lesson setup logs the Inworld stage and codes without exposing provider payloads', async (t) => {

@@ -3,7 +3,8 @@ import { koreanTutorId, levelIds, maxPcmBytes, minPcmBytes, pcmAudioType } from 
 import type {
   ChallengeTaskResult, ChallengeTurn, ChallengeView, ChatMessage, LevelId, Recap, SessionView, TutorReply,
 } from '../../src/lesson/lesson-contract.ts';
-import { createRoomTurn, emptyLessonRoom, setWhiteboardOpen } from './agent/whiteboardTools.ts';
+import { acknowledgeAvatarAction } from './agent/avatarTools.ts';
+import { createRoomTurn, emptyLessonRoom, roomSnapshot, setWhiteboardOpen } from './agent/whiteboardTools.ts';
 import type { LessonRoomState, RoomTurn } from './agent/whiteboardTools.ts';
 import { challengeCueReply, challengeSummary, decideChallengeAttempt, pickChallengeGoals } from './challenge.ts';
 import type { ChallengeGoals, ChallengeScenario } from './challenge.ts';
@@ -31,6 +32,7 @@ type ReplyAudio = { reply: SpokenReply; pcm?: PcmReply };
 type OpenChallengeView = Exclude<ChallengeView, { status: 'ended' }>;
 type ActiveChallengeView = Extract<ChallengeView, { status: 'active' }>;
 type PendingTurn = { id: string; response: Promise<Response> };
+type RecordingDraft = { transcript: string; context: string; usedBy?: string };
 type ChallengeSession = {
   goals: ChallengeGoals;
   scenario: ChallengeScenario;
@@ -50,6 +52,7 @@ type Session = {
   latest: SessionView;
   messages: ChatMessage[];
   turnResults: Map<string, SessionView>;
+  drafts: Map<string, RecordingDraft>;
   audio: Map<string, ReplyAudio>;
   pendingTurn?: PendingTurn;
   ended: boolean;
@@ -118,13 +121,16 @@ function cacheReply(session: Pick<Session, 'id' | 'audio'>, reply: SpokenReply) 
   return { reply: toTutorReply(reply), audioPath: prefix + '/' + session.id + '/audio/' + id };
 }
 
-function writeView(session: Pick<Session, 'id' | 'audio' | 'plan' | 'progress' | 'messages' | 'roomState'>, reply: SpokenReply): SessionView {
+function writeView(session: Pick<Session, 'id' | 'audio' | 'plan' | 'progress' | 'messages' | 'roomState' | 'room'>, reply: SpokenReply, roomTurn?: RoomTurn): SessionView {
   return {
     ...recap(session.progress),
     agenda: { title: session.plan.title, goals: session.plan.goals.map(({ id, title, practice }) => ({ id, title, practice })) },
     activeGoal: currentGoal(session.plan, session.progress)?.id ?? null,
     discussing: session.progress.discussing,
-    roomState: { whiteboard: session.roomState.whiteboard },
+    roomState: roomSnapshot(session.roomState),
+    toolMode: session.room.toolMode,
+    roomCalls: roomTurn?.calls ?? [],
+    ...(roomTurn?.queuedAvatar && { replyActionId: session.roomState.avatar?.action.id }),
     ...cacheReply(session, reply),
     messages: snapshotMessages(session.messages),
   };
@@ -133,6 +139,65 @@ function writeView(session: Pick<Session, 'id' | 'audio' | 'plan' | 'progress' |
 function isUsableRecording(file: unknown): file is Blob {
   return file instanceof Blob && file.type === pcmAudioType &&
     file.size >= minPcmBytes && file.size <= maxPcmBytes && file.size % 2 === 0;
+}
+
+function draftContext(session: Session, challengeTurn?: string) {
+  if (challengeTurn) {
+    const latest = session.challenge?.latest;
+    return latest?.status === 'active' && String(latest.turn) === challengeTurn ? `challenge:${challengeTurn}` : null;
+  }
+  if (session.challengeStart || session.challenge?.latest.status === 'active') return null;
+  return `lesson:${currentGoal(session.plan, session.progress)?.id ?? 'discussion'}`;
+}
+
+function confirmedInput(session: Session, form: FormData, context: string | null, turnId: string) {
+  const text = form.get('transcript');
+  if (typeof text !== 'string' || !text.trim() || text.length > 1500) {
+    return problem(400, 'Write a message between 1 and 1500 characters before sending.');
+  }
+  const draftId = form.get('draftId');
+  if (draftId === null) return { input: text.trim(), spoken: false };
+  const draft = typeof draftId === 'string' ? session.drafts.get(draftId) : undefined;
+  if (!draft || !context || draft.context !== context || (draft.usedBy && draft.usedBy !== turnId)) {
+    return problem(409, 'This recording is no longer active. Discard it and record again.');
+  }
+  return { input: text.trim(), spoken: text.trim() === draft.transcript, draft };
+}
+
+async function reviewRecording(request: Request, session: Session) {
+  if (session.ended) return problem(409, 'This lesson has ended.');
+  const form = await request.formData().catch(() => null);
+  const id = form?.get('draftId');
+  const challengeTurn = form?.get('turn');
+  if (!form || typeof id !== 'string' || !token.test(id) ||
+    (challengeTurn !== null && challengeTurn !== '1' && challengeTurn !== '2')) {
+    return problem(400, 'This recording draft is invalid.');
+  }
+  const context = draftContext(session, challengeTurn ?? undefined);
+  if (!context || (!challengeTurn && (form.get('goalId') || null) !== (currentGoal(session.plan, session.progress)?.id ?? null))) {
+    return problem(409, 'The speaking prompt has changed. Record again.');
+  }
+  const cached = session.drafts.get(id);
+  if (cached) return cached.context === context && !cached.usedBy
+    ? json({ draftId: id, transcript: cached.transcript }) : problem(409, 'This recording is no longer active.');
+  const pending = pendingReply(session.pendingTurn, id);
+  if (pending) return pending;
+  if (session.challenge?.pendingTurn || session.challengeStart) return problem(409, 'Wait for the current turn to finish.');
+  const file = form.get('audio');
+  if (!isUsableRecording(file)) return problem(415, 'This recording could not be used. Record again.');
+  return processTurn(session, id, async () => {
+    try {
+      const transcript = (await session.room.transcribe(new Uint8Array(await file.arrayBuffer()))).trim().slice(0, 1500);
+      if (session.ended || draftContext(session, challengeTurn ?? undefined) !== context) {
+        return problem(409, 'The speaking prompt has changed. Record again.');
+      }
+      session.drafts.set(id, { transcript, context });
+      if (session.drafts.size > 8) session.drafts.delete(session.drafts.keys().next().value!);
+      return json({ draftId: id, transcript });
+    } catch {
+      return problem(502, 'Couldn’t transcribe that recording. Try again, or type your message.');
+    }
+  });
 }
 
 const endedChallenge: ChallengeView = { status: 'ended' };
@@ -194,6 +259,7 @@ async function submitChallengeTurn(request: Request, session: Session) {
   if (cached) return json(cached);
   const pending = pendingReply(challenge.pendingTurn, id);
   if (pending) return pending;
+  if (session.pendingTurn) return problem(409, 'Wait for the recording to finish processing.');
   const { latest } = challenge;
   if (latest.status !== 'active' || String(latest.turn) !== submittedTurn) {
     return json({ error: 'The challenge has moved on. The current turn is ready.', view: latest }, 409);
@@ -204,9 +270,15 @@ async function submitChallengeTurn(request: Request, session: Session) {
     return storeChallengeResult(challenge, id, advanceChallenge(session, challenge, latest.turn, 'practice', null));
   }
   const file = form?.get('audio');
-  if (!isUsableRecording(file)) return problem(415, 'This recording could not be used. Try recording the same turn again.');
+  const confirmed = form!.has('transcript') ? confirmedInput(session, form!, draftContext(session, submittedTurn), id) : null;
+  if (confirmed instanceof Response) return confirmed;
+  if (!confirmed && !isUsableRecording(file)) return problem(415, 'This recording could not be used. Try recording the same turn again.');
 
-  return processTurn(challenge, id, () => assessChallengeTurn(session, challenge, id, file, latest));
+  return processTurn(challenge, id, async () => {
+    const response = await assessChallengeTurn(session, challenge, id, confirmed?.input ?? file as Blob, latest, confirmed?.spoken ?? true);
+    if (response.ok && confirmed && 'draft' in confirmed && confirmed.draft) confirmed.draft.usedBy = id;
+    return response;
+  });
 }
 
 function storeChallengeResult(challenge: ChallengeSession, id: string, view: OpenChallengeView) {
@@ -235,20 +307,25 @@ function advanceChallenge(
 }
 
 async function assessChallengeTurn(
-  session: Session, challenge: ChallengeSession, id: string, file: Blob, latest: ActiveChallengeView,
+  session: Session, challenge: ChallengeSession, id: string, file: Blob | string, latest: ActiveChallengeView, spoken = true,
 ) {
   const { turn } = latest;
   const goal = challenge.goals[turn - 1];
   const cue = challenge.scenario.cues[turn - 1];
   const stillOpen = () => !session.ended && !session.controller.signal.aborted && session.challenge === challenge;
   try {
-    const bytes = new Uint8Array(await file.arrayBuffer());
+    const bytes = typeof file === 'string' ? file : new Uint8Array(await file.arrayBuffer());
     if (!stillOpen()) return turnConflict();
     const { transcript, result } = await session.room.assessChallenge(bytes, { goal, cue, level: session.level });
     if (!stillOpen()) return turnConflict();
     const decision = decideChallengeAttempt(transcript, result);
     pushLearnerMessage(session, transcript, 'speech');
     const heard = transcript.trim() || null;
+    if (!spoken) {
+      const reply = challengeCueReply(cue, 'Thanks for the written practice. Now try saying your answer aloud.', 'gently');
+      pushTutorMessage(session, reply);
+      return storeChallengeResult(challenge, id, { ...activeChallengeView(session, turn, reply), canSkip: latest.canSkip, transcript: heard });
+    }
     if (decision.kind === 'result' && decision.outcome === 'independent') {
       const view = advanceChallenge(session, challenge, turn, 'independent', decision.quote);
       return storeChallengeResult(challenge, id, { ...view, transcript: heard });
@@ -365,7 +442,7 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
             const session: Session = {
               ...start, owner: owner ?? randomUUID(), entryId, level,
               latest: writeView(start, openingReply),
-              turnResults: new Map(), ended: false, lastActivity: Date.now(), controller,
+              turnResults: new Map(), drafts: new Map(), ended: false, lastActivity: Date.now(), controller,
             };
             sessions.set(session.id, session);
             return session;
@@ -388,7 +465,7 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
       }
     }
 
-    const match = pathname.match(/^\/api\/lesson\/sessions\/([a-f0-9-]{36})\/(turns|end|whiteboard\/(?:open|close)|audio\/([a-f0-9-]{36})|challenge\/(?:start|turns|end))$/i);
+    const match = pathname.match(/^\/api\/lesson\/sessions\/([a-f0-9-]{36})\/(turns|transcriptions|end|whiteboard\/(?:open|close)|audio\/([a-f0-9-]{36})|challenge\/(?:start|turns|end)|avatar\/action)$/i);
     const session = match && sessions.get(match[1]);
     if (!session || !owner || owner !== session.owner) {
       return problem(404, 'This lesson is unavailable. Return to the level picker to start again.');
@@ -399,10 +476,11 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
       session.controller.abort();
       session.audio.clear();
       session.turnResults.clear();
+      session.drafts.clear();
       session.messages.length = 0;
       delete session.latest.transcript;
       session.roomState = emptyLessonRoom;
-      session.latest.roomState = { whiteboard: emptyLessonRoom.whiteboard };
+      session.latest.roomState = roomSnapshot(emptyLessonRoom);
       session.challenge = null;
       return json(recap(session.progress));
     }
@@ -416,12 +494,24 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
 
     if (request.method === 'POST') {
       switch (match[2]) {
+        case 'transcriptions':
+          return reviewRecording(request, session);
         case 'whiteboard/open':
         case 'whiteboard/close':
           if (session.pendingTurn) return problem(409, 'Wait for Jiwon to finish processing your turn.');
           session.roomState = setWhiteboardOpen(session.roomState, match[2] === 'whiteboard/open');
-          session.latest = { ...session.latest, roomState: { whiteboard: session.roomState.whiteboard } };
+          session.latest = { ...session.latest, roomState: roomSnapshot(session.roomState) };
           return json(session.latest);
+        case 'avatar/action': {
+          const body = await request.json().catch(() => null);
+          if (session.ended) return problem(409, 'This lesson has ended.');
+          const avatar = session.roomState.avatar;
+          if (!avatar || body?.id !== avatar.action.id) return problem(404, 'This avatar action is unavailable.');
+          if (body.outcome !== 'completed' && body.outcome !== 'unavailable') return problem(400, 'Invalid avatar action outcome.');
+          session.roomState = { ...session.roomState, avatar: acknowledgeAvatarAction(avatar, body.outcome) };
+          session.latest = { ...session.latest, roomState: roomSnapshot(session.roomState) };
+          return json(session.roomState.avatar);
+        }
         case 'challenge/start':
           return startChallenge(session);
         case 'challenge/turns':
@@ -443,7 +533,7 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
     }
     if (session.ended) return problem(409, 'This lesson has ended.');
     const cached = session.turnResults.get(id);
-    if (cached) return json({ ...cached, roomState: { whiteboard: session.roomState.whiteboard } });
+    if (cached) return json({ ...cached, roomState: roomSnapshot(session.roomState) });
     const pending = pendingReply(session.pendingTurn, id);
     if (pending) return pending;
     if (session.challengeStart || session.challenge?.latest.status === 'active') {
@@ -454,7 +544,9 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
       return json({ error: 'The lesson has moved on. The current goal is ready.', view: session.latest }, 409);
     }
     if (session.turnResults.size >= maxTurns) return problem(429, 'This lesson reached its turn limit. Start a new lesson to keep practising.');
-    if (kind === 'speech' && !isUsableRecording(file)) {
+    const confirmed = kind === 'speech' && form.has('transcript') ? confirmedInput(session, form, draftContext(session), id) : null;
+    if (confirmed instanceof Response) return confirmed;
+    if (kind === 'speech' && !confirmed && !isUsableRecording(file)) {
       return problem(415, 'This recording could not be used. Hold the button while you speak, then try again.');
     }
 
@@ -462,8 +554,8 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
       try {
         let turn: LessonTurn;
         let roomTurn: RoomTurn | undefined;
-        if (kind === 'speech' && file instanceof Blob) {
-          const bytes = new Uint8Array(await file.arrayBuffer());
+        if (kind === 'speech' && (confirmed || file instanceof Blob)) {
+          const bytes = confirmed?.input ?? new Uint8Array(await (file as Blob).arrayBuffer());
           const context = {
             goal: goal ?? null,
             level: session.level,
@@ -472,9 +564,12 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
             discussing: session.progress.discussing || !goal,
             recentDialogue: session.messages.slice(-6),
           };
-          roomTurn = createRoomTurn(session.roomState, goal ?? null);
+          roomTurn = createRoomTurn(session.roomState, goal ?? null, () => session.roomState.avatar);
           const { transcript, result } = await session.room.evaluate(bytes, context, roomTurn);
-          const assessment = roomTurn.changedBoard && result?.verdict === 'demonstrated'
+          const written = confirmed && !confirmed.spoken && result?.verdict === 'demonstrated';
+          const assessment = written
+            ? { ...result, verdict: 'retry' as const, evidence: null, english: 'That works in writing. Now try saying your answer aloud.', korean: null, gaveExample: false }
+            : roomTurn.changedBoard && result?.verdict === 'demonstrated'
             ? { ...result, verdict: 'discussion' as const, evidence: null }
             : result;
           turn = { id, goal: goal?.id ?? null, kind, transcript, result: assessment };
@@ -500,9 +595,10 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
           pushLearnerMessage(session, turn.transcript, 'speech');
         }
         pushTutorMessage(session, reply);
-        session.latest = writeView(session, reply);
+        session.latest = writeView(session, reply, roomTurn);
         if (turn.kind === 'speech') session.latest.transcript = turn.transcript.trim() || null;
         session.turnResults.set(id, session.latest);
+        if (confirmed && 'draft' in confirmed && confirmed.draft) confirmed.draft.usedBy = id;
         return json(session.latest);
       } catch (error) {
         if (session.ended) return problem(409, 'This lesson has ended.');
