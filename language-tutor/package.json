@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@pixiv/three-vrm": "^3.4.2",
+    "@supabase/supabase-js": "^2.120.1",
     "es-hangul": "^2.4.0",
     "lucide-react": "^0.468.0",
     "react": "^19.0.0",
