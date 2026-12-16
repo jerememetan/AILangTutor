@@ -38,7 +38,24 @@ Select **Try a speaking challenge** after completing the lesson. The two-turn ex
 
 For a local production build, run `npm run build` and open [http://127.0.0.1:8787](http://127.0.0.1:8787) with the lesson server running.
 
-## Voice lessons
+## Google sign-in and learning notes
+
+Supabase is used for **Google authentication only**. Learning storage is one ordinary Markdown file per account, at `language-tutor/.data/learning/<verified-user-id>/korean.md`. Jiwon reads it when planning a lesson and updates it during practice using the app's validated evidence. **My learning** displays this same document. Written practice, helped attempts, independent spoken demonstrations, and next steps stay distinct. Each visit opens a fresh call informed by the notes; it does not restore an old voice room.
+
+To connect Google sign-in:
+
+1. Create a Supabase project. In its Google authentication provider settings, enable Google and follow the linked Google Cloud setup to supply an OAuth client ID and secret. Register Supabase's displayed callback URL with the Google OAuth client. Google credentials stay in Supabase, not in this app.
+2. Set `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` in `.env.lesson.local` using the project's URL and publishable API key. A database migration and service-role key are not needed.
+3. Configure Supabase Auth's site URL and redirect allowlist for the app. For Vite development allow `http://localhost:5173/auth/callback**`; for the locally built app allow `http://127.0.0.1:8787/auth/callback**`. In production use your exact HTTPS origin with the same callback path. The app validates its internal return destination separately.
+4. Restart `npm run dev:lesson`, open **My learning**, and select **Continue with Google**. If the Google consent screen is in testing mode, add your account as a test user in Google Cloud.
+
+See [Supabase's Google setup guide](https://supabase.com/docs/guides/auth/social-sign-in/auth-google) for the provider console steps.
+
+For deployment, set `VERBA_MEMORY_DIR` to a persistent server directory and back it up. Run one lesson-server process against this directory. The default local `.data/` directory is ignored by Git; it must not be hosted as public static files. An ephemeral deployment filesystem will lose the files when replaced. No raw microphone or tutor audio is stored in the notebook.
+
+The lesson tests include real filesystem persistence and the actual Supabase client PKCE exchange against a local simulated authentication service. They do not prove that your live Google OAuth configuration or the model's real-world memory summaries work correctly. Rehearse a lesson, inspect its Markdown, sign out, sign back in, and verify Jiwon's next lesson uses the notes before presenting.
+
+## Voice providers
 
 Verba uses Inworld Realtime for speech transcription, lesson planning, and assessment. The default lesson model is `openai/gpt-6-luna`, routed through Inworld. ElevenLabs uses Eleven v4 to stream Jiwon’s speech. The server keeps both API keys out of the browser and Git.
 
