@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { pcmAudioType, pcmSampleRate } from './lesson-contract';
+import { accountFetch } from '../account/client';
 
 type Status = 'idle' | 'loading' | 'playing' | 'paused' | 'blocked' | 'error';
 
@@ -125,7 +126,7 @@ export function useStreamingTutorAudio(path: string | undefined, sound: boolean,
 
     async function streamAudio(url: string) {
       try {
-        const response = await fetch(url, {
+        const response = await accountFetch(url, {
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(35_000)]),
         });
         const contentType = response.headers.get('content-type') ?? '';

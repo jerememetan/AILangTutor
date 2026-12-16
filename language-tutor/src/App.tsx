@@ -5,6 +5,9 @@ import TutorPickerPage from './pages/TutorPickerPage';
 import LevelPickerPage from './pages/LevelPickerPage';
 import LessonPage from './pages/LessonPage';
 import TutorIntroductionPage from './pages/TutorIntroductionPage';
+import { lazy, Suspense } from 'react';
+import { GoogleCallback, RequireAccount } from './account/AccountProvider';
+const LearningPage = lazy(() => import('./account/LearningPage'));
 
 function TutorRoute() {
   const { tutorId } = useParams();
@@ -20,10 +23,12 @@ export default function App() {
       <Header />
       <Routes>
         <Route path="/" element={<TutorPickerPage />} />
+        <Route path="/auth/callback" element={<GoogleCallback />} />
+        <Route path="/learning" element={<RequireAccount><Suspense fallback={<p className="account-page" role="status">Opening your notes…</p>}><LearningPage /></Suspense></RequireAccount>} />
         <Route path="/tutors/:tutorId" element={<TutorRoute />}>
           <Route index element={<Navigate to="level" replace />} />
-          <Route path="level" element={<LevelPickerPage />} />
-          <Route path="lesson" element={<LessonPage />} />
+          <Route path="level" element={<RequireAccount><LevelPickerPage /></RequireAccount>} />
+          <Route path="lesson" element={<RequireAccount><LessonPage /></RequireAccount>} />
           <Route path="introduction" element={<TutorIntroductionPage />} />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />

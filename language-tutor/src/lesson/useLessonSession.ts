@@ -3,6 +3,7 @@ import { emptyChatHistory, updateChatHistory } from './chatHistory';
 import { koreanTutorId } from './lesson-contract';
 import type { ChallengeTurn, ChallengeView, GoalId, LevelId, OpenLesson, Recap, SessionView } from './lesson-contract';
 import type { AvatarActionOutcome, AvatarState } from './room-state';
+import { accountFetch } from '../account/client';
 
 const endpoint = '/api/lesson/sessions';
 const turnTimeoutMs = 50_000;
@@ -98,7 +99,7 @@ export function useLessonSession(level: LevelId) {
       request.current = null;
       retryAction.current = null;
       if (!id.current) return;
-      void fetch(`${endpoint}/${id.current}/end`, { method: 'POST', keepalive: true }).catch(() => {});
+      void accountFetch(`${endpoint}/${id.current}/end`, { method: 'POST', keepalive: true }).catch(() => {});
       id.current = null;
     };
     // Strict Mode cleans up the first mount before the browser needs to open a room.
@@ -106,13 +107,13 @@ export function useLessonSession(level: LevelId) {
       if (controller.signal.aborted) return;
       const timeout = AbortSignal.timeout(setupTimeoutMs);
       try {
-        const opened = await fetch(endpoint, {
+        const opened = await accountFetch(endpoint, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ tutorId: koreanTutorId, level, entryId }),
           signal: AbortSignal.any([controller.signal, timeout]),
         }).then(readJson<OpenLesson>);
         if (controller.signal.aborted || ended.current) {
-          void fetch(`${endpoint}/${opened.sessionId}/end`, { method: 'POST', keepalive: true }).catch(() => {});
+          void accountFetch(`${endpoint}/${opened.sessionId}/end`, { method: 'POST', keepalive: true }).catch(() => {});
           return;
         }
         id.current = opened.sessionId;
@@ -141,7 +142,7 @@ export function useLessonSession(level: LevelId) {
     retryAction.current = null;
     try {
       const { path, body } = actionRequest(action);
-      const response = await fetch(`${endpoint}/${id.current}/${path}`, {
+      const response = await accountFetch(`${endpoint}/${id.current}/${path}`, {
         method: 'POST', body, signal: AbortSignal.any([controller.signal, timeout]),
       });
       if (action.type === 'lesson-turn' || action.type === 'whiteboard') {
@@ -234,7 +235,7 @@ export function useLessonSession(level: LevelId) {
     if (challengeVisible && challenge?.status === 'active') body.set('turn', String(challenge.turn));
     else body.set('goalId', view?.activeGoal ?? '');
     try {
-      const result = await fetch(`${endpoint}/${id.current}/transcriptions`, {
+      const result = await accountFetch(`${endpoint}/${id.current}/transcriptions`, {
         method: 'POST', body, signal: AbortSignal.any([controller.signal, timeout]),
       }).then(readJson<{ draftId: string; transcript: string }>);
       if (transcription.current !== controller || controller.signal.aborted || ended.current) return;
@@ -273,7 +274,7 @@ export function useLessonSession(level: LevelId) {
     const body = JSON.stringify({ id: actionId, outcome });
     for (let attempt = 0; attempt < 3 && session && id.current === session && !ended.current; attempt++) {
       try {
-        const response = await fetch(`${endpoint}/${session}/avatar/action`, {
+        const response = await accountFetch(`${endpoint}/${session}/avatar/action`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal: AbortSignal.timeout(4000),
         });
         if (response.status >= 400 && response.status < 500) break;
@@ -341,7 +342,7 @@ export function useLessonSession(level: LevelId) {
     const session = id.current;
     id.current = null;
     if (!session) return;
-    void fetch(`${endpoint}/${session}/end`, { method: 'POST', keepalive: true })
+    void accountFetch(`${endpoint}/${session}/end`, { method: 'POST', keepalive: true })
       .then(readJson<Recap>).then(setRecap).catch(() => {});
   }
 
