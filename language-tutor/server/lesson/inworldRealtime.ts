@@ -18,6 +18,8 @@ import { exchange, InworldRealtimeError, send, ToolCallingRestrictedError } from
 import { readLessonPlan } from './lessonPlan.ts';
 import type { LessonPlan } from './lessonPlan.ts';
 import type { Assessment } from './session.ts';
+import { memoryInstructions, memoryTool, readMemory } from './learningMemory.ts';
+import type { MemoryContext } from './learningMemory.ts';
 
 export { InworldRealtimeError } from './inworld/socket.ts';
 
@@ -39,7 +41,8 @@ const writeNotesStage = { finalTool: writeNotesTool, actions: [], maxTokens: age
 
 export type RealtimeRoom = {
   readonly toolMode: ToolMode;
-  plan(level: LevelId): Promise<LessonPlan>;
+  plan(level: LevelId, memory?: string): Promise<LessonPlan>;
+  remember(previous: string, context: MemoryContext): Promise<string>;
   transcribe(audio: Uint8Array): Promise<string>;
   evaluate(audio: Uint8Array | string, context: CoachingContext, roomTurn?: RoomTurn): Promise<{ transcript: string; result: Assessment | null }>;
   planChallenge(level: LevelId, goals: ChallengeGoals): Promise<ChallengeScenario>;
@@ -230,30 +233,34 @@ export function createRealtimeProvider(env: NodeJS.ProcessEnv, connect = connect
         return next;
       }
 
-      function planLesson(level: LevelId) {
+      function planLesson(level: LevelId, memory = '') {
         return run((connected, activeSignal) => {
           sendLearnerText(connected, lessonPlanRequest);
           return runAgentTurn(
             connected, activeSignal, agentTools.lessonPlan, useTools,
-            planInstructions(level), (output) => readLessonPlan(output, level),
+            planInstructions(level, memory), (output) => readLessonPlan(output, level),
           );
         });
       }
 
       return {
         get toolMode(): ToolMode { return useTools ? 'native' : 'restricted'; },
-        async plan(level) {
+        async plan(level, memory) {
           try {
-            return await planLesson(level);
+            return await planLesson(level, memory);
           } catch (error) {
             if (!(error instanceof ToolCallingRestrictedError) || signal.aborted) throw error;
             // The rejected response may still have pending events. Retry on a fresh connection.
             console.info('[Verba] Inworld restricted native tool calls for this lesson. Using structured text actions.');
             useTools = false;
-            return planLesson(level);
+            return planLesson(level, memory);
           }
         },
         transcribe: (audio) => run((connected, activeSignal) => transcribeLearner(connected, activeSignal, audio, true)),
+        remember: (previous, context) => run((connected, activeSignal) => runAgentTurn(
+          connected, activeSignal, { finalTool: memoryTool, actions: [], maxTokens: 2000 }, useTools,
+          memoryInstructions(previous, context), readMemory,
+        )),
         evaluate: (audio, context, roomTurn) => run(async (connected, activeSignal) => {
           const transcript = typeof audio === 'string' ? audio : await transcribeLearner(connected, activeSignal, audio);
           if (!transcript) return { transcript, result: null };

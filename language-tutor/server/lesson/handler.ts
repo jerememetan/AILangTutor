@@ -14,6 +14,8 @@ import type { LessonTurn, Progress } from './session.ts';
 import type { LessonPlan } from './lessonPlan.ts';
 import { InworldRealtimeError } from './inworldRealtime.ts';
 import type { RealtimeProvider, RealtimeRoom } from './inworldRealtime.ts';
+import type { LearningFiles } from '../accounts/learningFiles.ts';
+import { memoryContext } from './learningMemory.ts';
 
 const prefix = '/api/lesson/sessions';
 export const maxRequestBytes = maxPcmBytes + 16_384;
@@ -42,6 +44,8 @@ type ChallengeSession = {
   pendingTurn?: PendingTurn;
 };
 type Session = {
+  persist?: () => Promise<void>;
+  learningMemory?: string;
   id: string;
   owner: string;
   entryId: string;
@@ -77,8 +81,11 @@ function pendingReply(pending: PendingTurn | undefined, id: string) {
     : problem(409, 'The previous turn is still processing. Try again shortly.');
 }
 
-function processTurn(state: { pendingTurn?: PendingTurn }, id: string, work: () => Promise<Response>) {
-  const response = Promise.resolve().then(work).finally(() => { state.pendingTurn = undefined; });
+function processTurn(state: { pendingTurn?: PendingTurn; persist?: () => Promise<void> }, id: string, work: () => Promise<Response>) {
+  const response = Promise.resolve().then(work).then(async (result) => {
+    if (result.ok) await state.persist?.();
+    return result;
+  }).finally(() => { state.pendingTurn = undefined; });
   state.pendingTurn = { id, response };
   return response.then((result) => result.clone());
 }
@@ -96,7 +103,7 @@ function pushTutorMessage(session: Pick<Session, 'messages'>, reply: SpokenReply
   session.messages.push({ id: randomUUID(), speaker: 'tutor', reply: toTutorReply(reply) });
 }
 
-function pushLearnerMessage(session: Pick<Session, 'messages'>, text: string, kind: 'speech' | 'hint') {
+function pushLearnerMessage(session: Pick<Session, 'messages'>, text: string, kind: 'speech' | 'text' | 'hint') {
   const trimmed = text.trim();
   if (!trimmed) return;
   session.messages.push({ id: randomUUID(), speaker: 'learner', text: trimmed, kind });
@@ -319,7 +326,7 @@ async function assessChallengeTurn(
     const { transcript, result } = await session.room.assessChallenge(bytes, { goal, cue, level: session.level });
     if (!stillOpen()) return turnConflict();
     const decision = decideChallengeAttempt(transcript, result);
-    pushLearnerMessage(session, transcript, 'speech');
+    pushLearnerMessage(session, transcript, spoken ? 'speech' : 'text');
     const heard = transcript.trim() || null;
     if (!spoken) {
       const reply = challengeCueReply(cue, 'Thanks for the written practice. Now try saying your answer aloud.', 'gently');
@@ -383,15 +390,41 @@ function streamReply(audio: ReplyAudio, voice: TutorVoice, signal: AbortSignal) 
   return new Response(body, { headers: { 'Content-Type': pcmAudioType, 'Cache-Control': 'no-store' } });
 }
 
-export function createLessonHandler(provider: RealtimeProvider | null, voice: TutorVoice | null) {
+export function createLessonHandler(provider: RealtimeProvider | null, voice: TutorVoice | null,
+  options: { accounts?: { authenticate(request: Request): Promise<string | null>; files: LearningFiles } | null } = {}) {
   const sessions = new Map<string, Session>();
   const planning = new Map<string, Promise<Session>>();
+  const accounts = options.accounts;
 
-  return async function handle(request: Request): Promise<Response> {
+  function attachLearningFile(session: Session) {
+    let savedSignature = JSON.stringify(session.messages);
+    let pending: Promise<void> | undefined;
+    session.persist = () => {
+      if (pending) return pending;
+      const signature = JSON.stringify(session.messages);
+      if (signature === savedSignature) return Promise.resolve();
+      const context = structuredClone(memoryContext(session.level, session.plan, session.progress, session.messages,
+        session.challenge?.latest.status === 'complete' ? session.challenge.latest.results : undefined));
+      pending = accounts!.files.update(session.owner, (previous) => session.room.remember(previous, context)).then((markdown) => {
+        session.learningMemory = markdown;
+        savedSignature = signature;
+      }).finally(() => { pending = undefined; });
+      return pending;
+    };
+  }
+
+  async function handle(request: Request): Promise<Response> {
     const url = new URL(request.url);
     if (request.headers.get('sec-fetch-site') === 'cross-site' ||
       (request.headers.has('origin') && request.headers.get('origin') !== url.origin)) {
       return problem(403, 'Open the lesson from Verba.');
+    }
+    if (accounts === null) return problem(503, 'Google sign-in is not configured on this server yet.');
+    const owner = accounts ? await accounts.authenticate(request) : browserId(request);
+    if (accounts && !owner) return problem(401, 'Sign in with Google to continue.');
+    if (url.pathname === '/api/account/learning' && request.method === 'GET') {
+      if (!accounts || !owner) return problem(401, 'Sign in to read your learning notes.');
+      return json({ markdown: await accounts.files.read(owner) });
     }
     if (!provider) return problem(503, 'Live voice requires an Inworld API key on the lesson server.');
     if (!voice) return problem(503, 'Configure an ElevenLabs API key and Jiwon’s voice ID on the lesson server.');
@@ -402,7 +435,6 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
       sessions.delete(id);
     }
 
-    const owner = browserId(request);
     const { pathname } = url;
     if (pathname === prefix && request.method === 'POST') {
       const body = await request.json().catch(() => null) as { level?: unknown; entryId?: unknown; tutorId?: unknown } | null;
@@ -413,7 +445,7 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
       }
       const existing = [...sessions.values()].find((candidate) =>
         owner && candidate.owner === owner && candidate.entryId === entryId);
-      if (existing) return json({ sessionId: existing.id, view: existing.latest });
+      if (existing) { await existing.persist?.(); return json({ sessionId: existing.id, view: existing.latest }); }
       const key = `${owner ?? ''}/${entryId}`;
       let pending = planning.get(key);
       if (!pending) {
@@ -422,7 +454,8 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
           const controller = new AbortController();
           try {
             const room = provider.room(controller.signal);
-            const plan = await room.plan(level);
+            const learningMemory = accounts && owner ? await accounts.files.read(owner) : '';
+            const plan = await room.plan(level, learningMemory);
             const start = {
               id: randomUUID(),
               plan,
@@ -440,10 +473,11 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
             };
             pushTutorMessage(start, openingReply);
             const session: Session = {
-              ...start, owner: owner ?? randomUUID(), entryId, level,
+              ...start, owner: owner ?? randomUUID(), entryId, level, learningMemory,
               latest: writeView(start, openingReply),
               turnResults: new Map(), drafts: new Map(), ended: false, lastActivity: Date.now(), controller,
             };
+            if (accounts) attachLearningFile(session);
             sessions.set(session.id, session);
             return session;
           } catch (error) {
@@ -459,7 +493,7 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
       try {
         const session = await pending;
         const cookie = `${cookieName}=${session.owner}; HttpOnly; SameSite=Strict; Path=/api/lesson${url.protocol === 'https:' ? '; Secure' : ''}`;
-        return json({ sessionId: session.id, view: session.latest }, 201, { 'Set-Cookie': cookie });
+        return json({ sessionId: session.id, view: session.latest }, 201, accounts ? undefined : { 'Set-Cookie': cookie });
       } catch {
         return problem(502, 'Jiwon couldn’t prepare your speaking goals. Try starting the lesson again.');
       }
@@ -470,9 +504,13 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
     if (!session || !owner || owner !== session.owner) {
       return problem(404, 'This lesson is unavailable. Return to the level picker to start again.');
     }
+    // A failed note write must be resolved before another accepted turn changes the record.
+    if (!session.ended && !session.pendingTurn && !session.challenge?.pendingTurn) await session.persist?.();
     session.lastActivity = now;
     if (match[2] === 'end' && request.method === 'POST') {
       session.ended = true;
+      await session.persist?.();
+      session.persist = undefined;
       session.controller.abort();
       session.audio.clear();
       session.turnResults.clear();
@@ -515,7 +553,7 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
         case 'challenge/start':
           return startChallenge(session);
         case 'challenge/turns':
-          return submitChallengeTurn(request, session);
+          { const response = await submitChallengeTurn(request, session); if (response.ok) await session.persist?.(); return response; }
         case 'challenge/end':
           if (session.challenge === undefined && !session.challengeStart) return turnConflict();
           session.challenge = null;
@@ -533,7 +571,7 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
     }
     if (session.ended) return problem(409, 'This lesson has ended.');
     const cached = session.turnResults.get(id);
-    if (cached) return json({ ...cached, roomState: roomSnapshot(session.roomState) });
+    if (cached) { await session.persist?.(); return json({ ...cached, roomState: roomSnapshot(session.roomState) }); }
     const pending = pendingReply(session.pendingTurn, id);
     if (pending) return pending;
     if (session.challengeStart || session.challenge?.latest.status === 'active') {
@@ -563,6 +601,7 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
             priorHelp: goal && session.progress.helpByGoal[goal.id],
             discussing: session.progress.discussing || !goal,
             recentDialogue: session.messages.slice(-6),
+            learningMemory: session.learningMemory,
           };
           roomTurn = createRoomTurn(session.roomState, goal ?? null, () => session.roomState.avatar);
           const { transcript, result } = await session.room.evaluate(bytes, context, roomTurn);
@@ -592,7 +631,7 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
         if (turn.kind === 'hint') {
           pushLearnerMessage(session, 'Asked for a hint', 'hint');
         } else if (turn.kind === 'speech') {
-          pushLearnerMessage(session, turn.transcript, 'speech');
+          pushLearnerMessage(session, turn.transcript, confirmed && !confirmed.spoken ? 'text' : 'speech');
         }
         pushTutorMessage(session, reply);
         session.latest = writeView(session, reply, roomTurn);
@@ -608,5 +647,9 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
         session.lastActivity = Date.now();
       }
     });
+  }
+  return async (request: Request): Promise<Response> => {
+    try { return await handle(request); }
+    catch { return problem(503, 'Your learning notes could not be saved or loaded. Retry this turn before continuing.'); }
   };
 }

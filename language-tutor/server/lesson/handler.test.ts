@@ -59,6 +59,7 @@ const scenario: ChallengeScenario = {
 };
 const lessonRoom: RealtimeRoom = {
   toolMode: 'native',
+  async remember(previous, context) { return previous + '\n' + JSON.stringify(context); },
   async transcribe(audio) { return new TextDecoder().decode(audio).replace(/\0+$/, '').trim(); },
   async plan(level) { return readLessonPlan(JSON.stringify(modelAgenda(level)), level); },
   async planChallenge() { return scenario; },
@@ -141,6 +142,71 @@ function turn(session: Awaited<ReturnType<typeof enter>>, goal: GoalId | null, a
 
 type TestSession = Awaited<ReturnType<typeof enter>>;
 type TestHandler = ReturnType<typeof createLessonHandler>;
+
+test('signed-in learners read their own Markdown and Jiwon reads and updates it during lessons', async () => {
+  const alice = randomUUID(), bob = randomUUID();
+  const notes = new Map([[alice, '# Korean\nStill practising polite greetings.']]);
+  let planningMemory = '';
+  const accounts = {
+    authenticate: async (request: Request) => request.headers.get('authorization')?.replace('Bearer ', '') ?? null,
+    files: {
+      read: async (id: string) => notes.get(id) ?? '',
+      update: async (id: string, edit: (text: string) => Promise<string>) => { const next = await edit(notes.get(id) ?? ''); notes.set(id, next); return next; },
+    },
+  };
+  const handler = createLessonHandler(fixtureProvider(() => ({
+    async plan(level, memory) { planningMemory = memory ?? ''; return lessonRoom.plan(level); },
+  })), fixtureVoice, { accounts });
+  const signed = (request: Request, id = alice) => { const headers = new Headers(request.headers); headers.set('Authorization', 'Bearer ' + id); return new Request(request, { headers }); };
+  assert.equal((await handler(entryRequest('beginner'))).status, 401);
+  const opened = await handler(signed(entryRequest('beginner')));
+  assert.equal(opened.status, 201);
+  const session = { cookie: '', ...await opened.json() };
+  assert.match(planningMemory, /polite greetings/);
+  assert.equal((await handler(signed(turn(session, 'goal-1', clips.greeting)))).status, 200);
+  assert.match(notes.get(alice)!, /안녕하십니까/);
+  const overview = await handler(signed(new Request('http://localhost/api/account/learning')));
+  assert.equal((await overview.json()).markdown, notes.get(alice));
+  const foreign = await handler(signed(new Request('http://localhost/api/account/learning'), bob));
+  assert.equal((await foreign.json()).markdown, '');
+  assert.equal((await handler(signed(new Request(`${base}/${session.sessionId}/end`, { method: 'POST' }), bob))).status, 404);
+});
+
+test('a failed learning-note write can retry without grading the same answer twice', async () => {
+  const user = randomUUID();
+  let fail = true, assessments = 0, markdown = '';
+  const accounts = { authenticate: async () => user, files: {
+    read: async () => markdown,
+    update: async (_id: string, edit: (text: string) => Promise<string>) => {
+      if (fail) throw new Error('disk unavailable');
+      return markdown = await edit(markdown);
+    },
+  } };
+  const handler = createLessonHandler(fixtureProvider(() => ({ async evaluate(audio, context) {
+    assessments++; return lessonRoom.evaluate(audio, context);
+  } })), fixtureVoice, { accounts });
+  const response = await handler(entryRequest('beginner'));
+  const session = { cookie: '', ...await response.json() };
+  const id = randomUUID();
+  assert.equal((await handler(turn(session, 'goal-1', clips.greeting, id))).status, 503);
+  fail = false;
+  assert.equal((await handler(turn(session, 'goal-1', clips.greeting, id))).status, 200);
+  assert.equal(assessments, 1);
+  assert.match(markdown, /안녕하십니까/);
+});
+
+test('written practice is labelled as text and has no spoken evidence in the memory update', async () => {
+  let context: any;
+  const accounts = { authenticate: async () => randomUUID(), files: { read: async () => '', update: async (_id: string, edit: (text: string) => Promise<string>) => edit('') } };
+  const user = randomUUID();
+  accounts.authenticate = async () => user;
+  const handler = createLessonHandler(fixtureProvider(() => ({ async remember(previous, value) { context = value; return previous + '# Korean notes'; } })), fixtureVoice, { accounts });
+  const response = await handler(entryRequest('beginner'));
+  const session = { cookie: '', ...await response.json() };
+  assert.equal((await handler(confirmedRequest(session, clips.greeting))).status, 200);
+  assert.equal(context.goals[0].evidence, null);
+  assert.equal(context.conversation.find((item: ChatMessage) => item.speaker === 'learner').kind, 'text');
+});
 
 function reviewRequest(session: TestSession, text = clips.greeting, challengeTurn?: ChallengeTurn, draftId = randomUUID()) {
   const body = new FormData();
@@ -347,6 +413,26 @@ function sendToolResult(socket: FakeInworldSocket, request: ClientEvent, result:
 }
 
 const pcmClip = new Blob([new Uint8Array(minPcmBytes)], { type: pcmAudioType });
+
+test('Inworld edits the Korean Markdown using previous notes and verified lesson facts', async () => {
+  const controller = new AbortController();
+  const provider = createRealtimeProvider({ INWORLD_API_KEY: 'fake' }, () => new FakeInworldSocket((socket, event) => {
+    if (event.type === 'session.update') socket.emit({ type: 'session.updated' });
+    if (event.type !== 'response.create') return;
+    assert.equal(event.response?.tools?.[0].name, 'write_learning_memory');
+    assert.match(event.response?.instructions ?? '', /previousMarkdown/);
+    assert.match(event.response?.instructions ?? '', /verifiedLesson/);
+    assert.match(event.response?.instructions ?? '', /spoken independently/);
+    sendToolResult(socket, event, { markdown: '# Korean\n\n## Next lesson\nRecall a greeting.' });
+  }) as unknown as WebSocket);
+  assert.ok(provider);
+  try {
+    const markdown = await provider.room(controller.signal).remember('# Korean\nGreeting spoken independently.', {
+      date: '2026-12-16', level: 'beginner', goals: [], conversation: [],
+    });
+    assert.match(markdown, /## Next lesson/);
+  } finally { controller.abort(); }
+});
 
 test('Inworld review removes draft audio from context and assesses only the confirmed text', async () => {
   const controller = new AbortController();

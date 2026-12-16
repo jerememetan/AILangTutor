@@ -22,7 +22,7 @@ export type RoomCall = {
 };
 export type ChatMessage =
   | { id: string; speaker: 'tutor'; reply: TutorReply }
-  | { id: string; speaker: 'learner'; text: string; kind: 'speech' | 'hint' };
+  | { id: string; speaker: 'learner'; text: string; kind: 'speech' | 'text' | 'hint' };
 export type GoalEvidence = { goal: GoalId; turnId: string; quote: string };
 export type Recap = {
   completed: GoalEvidence[];
