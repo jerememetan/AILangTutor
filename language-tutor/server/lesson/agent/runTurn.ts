@@ -1,6 +1,7 @@
 import { InworldRealtimeError, requestOutput, sendToolOutput } from '../inworld/socket.ts';
 import { responseInstructions } from './prompts.ts';
 import type { AgentStage } from './tools.ts';
+import { agentTools } from './tools.ts';
 import type { RoomTurn } from './whiteboardTools.ts';
 
 const maxRoomCalls = 6;
@@ -29,20 +30,25 @@ export async function runAgentTurn<T>(
 
   function executeAction(name: string, argumentsJson: string) {
     if (!roomTurn) throw new InworldRealtimeError(tool.name, 'room state unavailable');
+    const source = useTools ? 'native' : 'structured';
     if (roomCallsRemaining === 0) {
-      return { ok: false, error: 'Room tool limit reached for this turn.', roomState: roomTurn.snapshot() };
+      const error = 'Room tool limit reached for this turn.';
+      roomTurn.calls.push({ name, source, error });
+      return { ok: false, error, roomState: roomTurn.snapshot() };
     }
     roomCallsRemaining--;
-    return actionNames.has(name)
-      ? roomTurn.execute(name, argumentsJson)
-      : { ok: false, error: 'This tool is unavailable in this stage.', roomState: roomTurn.snapshot() };
+    if (actionNames.has(name)) return roomTurn.execute(name, argumentsJson, source);
+    const error = 'This tool is unavailable in this stage.';
+    roomTurn.calls.push({ name, source, error });
+    return { ok: false, error, roomState: roomTurn.snapshot() };
   }
 
   while (true) {
     const roomActions = roomTurn && roomCallsRemaining > 0 ? actions : [];
     const tools = useTools ? [tool, ...roomActions] : [];
     const prompt = responseInstructions(instructions, tool, useTools, roomTurn?.snapshot(), roomActions, roomResults);
-    const response = await requestOutput(socket, signal, tool.name, tools, prompt, maxTokens);
+    const inheritSessionTools = useTools && stage === agentTools.coaching && roomActions === stage.actions;
+    const response = await requestOutput(socket, signal, tool.name, tools, prompt, maxTokens, inheritSessionTools);
     for (const call of response.calls) {
       if (seenCalls.has(call.id)) throw new InworldRealtimeError(tool.name, 'reused tool call ID');
       seenCalls.add(call.id);

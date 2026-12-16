@@ -1,0 +1,9 @@
+# Google sign-in and a Korean learning file
+
+The learner signs in with Google through Supabase Auth. Verba keeps one Markdown document per verified learner: `.data/learning/<user-id>/korean.md`. The file lives on the lesson server, is excluded from Git, and survives browser and server restarts when the server directory is preserved. No learning database, event history, or lesson-snapshot system is introduced.
+
+Jiwon reads the document when preparing each lesson. After accepted lesson turns and challenge attempts, she rewrites the document with current focus, practice and demonstrated skills, remaining gaps, and one next step. The server supplies validated spoken evidence and labels written messages separately. Past notes are context, never evidence for completing a new goal. The app renders the same Markdown on My learning.
+
+Writes are queued per learner within the single lesson-server process. Each write reads the latest file, asks the model to update it, and replaces the file atomically. Failed edits leave the previous record intact; failed saves can retry without grading the same turn again. Raw audio and microphone drafts remain temporary. A returning learner starts a fresh call informed by the notes, rather than restoring a voice room.
+
+Google OAuth uses PKCE and an allowlisted internal return path. The server verifies each bearer token with Supabase and derives the filename from the verified user ID. No browser-supplied filename or account ID controls file access. Live sign-in requires a configured Supabase project and Google OAuth client. Deployment requires one lesson-server process with a persistent memory directory; ephemeral disks and multiple writers on separate servers are outside this first version.

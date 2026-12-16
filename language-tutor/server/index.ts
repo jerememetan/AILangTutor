@@ -7,12 +7,18 @@ import { fileURLToPath } from 'node:url';
 import { createElevenLabsVoice } from './lesson/elevenLabsVoice.ts';
 import { createLessonHandler, maxRequestBytes } from './lesson/handler.ts';
 import { createRealtimeProvider } from './lesson/inworldRealtime.ts';
+import { accountConfig, accountIdentity } from './accounts/supabase.ts';
+import { createLearningFiles } from './accounts/learningFiles.ts';
 
 const port = 8787;
 const clientRoot = fileURLToPath(new URL('../dist', import.meta.url));
 const provider = createRealtimeProvider(process.env);
 const voice = createElevenLabsVoice(process.env);
-const lesson = createLessonHandler(provider, voice);
+const config = accountConfig(process.env);
+const memoryDirectory = process.env.VERBA_MEMORY_DIR || fileURLToPath(new URL('../.data/learning', import.meta.url));
+const lesson = createLessonHandler(provider, voice, { accounts: config ? {
+  authenticate: accountIdentity(config), files: createLearningFiles(memoryDirectory),
+} : null });
 const contentTypes: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.webp': 'image/webp',
@@ -24,7 +30,12 @@ const server = createServer(async (request, response) => {
   try {
     const url = new URL(request.url ?? '/', `http://${request.headers.host ?? `localhost:${port}`}`);
     const method = request.method ?? 'GET';
-    if (url.pathname.startsWith('/api/lesson/')) {
+    if (url.pathname === '/api/account/config' && method === 'GET') {
+      response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      response.end(JSON.stringify(config ? { enabled: true, url: config.url, publishableKey: config.publishableKey } : { enabled: false }));
+      return;
+    }
+    if (url.pathname.startsWith('/api/lesson/') || url.pathname.startsWith('/api/account/')) {
       const headers = new Headers();
       for (const [key, value] of Object.entries(request.headers)) {
         if (Array.isArray(value)) value.forEach((item) => headers.append(key, item));
@@ -85,4 +96,5 @@ server.listen(port, '127.0.0.1', () => {
   console.log(`Verba lesson API and built app at http://127.0.0.1:${port}`);
   if (!provider) console.log('Set INWORLD_API_KEY in .env.lesson.local to start live lessons.');
   if (!voice) console.log('Set ELEVENLABS_API_KEY and ELEVENLABS_VOICE_ID in .env.lesson.local for Jiwon’s voice.');
+  if (!config) console.log('Configure Supabase accounts in .env.lesson.local to enable Google sign-in and saved lessons.');
 });

@@ -2,6 +2,7 @@ import { assessmentSchema } from '../assessment.ts';
 import { challengeAssessmentSchema, challengeScenarioSchema } from '../challenge.ts';
 import { planSchema } from '../lessonPlan.ts';
 import { whiteboardTool } from './whiteboardTools.ts';
+import { avatarActionTool } from './avatarTools.ts';
 
 export type FunctionTool = {
   type: 'function';
@@ -40,6 +41,7 @@ export const agentTools = {
       whiteboardTool('show_whiteboard'),
       whiteboardTool('write_whiteboard'),
       whiteboardTool('hide_whiteboard'),
+      avatarActionTool,
     ],
     maxTokens: 450,
   },
