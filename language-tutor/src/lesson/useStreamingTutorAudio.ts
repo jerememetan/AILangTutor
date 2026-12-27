@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { pcmAudioType, pcmSampleRate } from './lesson-contract';
+import { accountFetch } from '../account/client';
 
 type Status = 'idle' | 'loading' | 'playing' | 'paused' | 'blocked' | 'error';
 
 export function useStreamingTutorAudio(path: string | undefined, sound: boolean, format: 'pcm' | 'encoded' = 'pcm') {
   const [state, setState] = useState<{ path: string; status: Status }>();
   const [attempt, setAttempt] = useState(0);
+  const [startedPath, setStartedPath] = useState<string>();
   const contextRef = useRef<AudioContext | null>(null);
   const player = useRef<{ play: () => void; pause: () => void; dispose: () => void } | null>(null);
   const mouth = useRef(0);
@@ -42,11 +44,20 @@ export function useStreamingTutorAudio(path: string | undefined, sound: boolean,
     const sources = new Set<AudioBufferSourceNode>();
     let frame = 0;
     let nextStart = 0;
+    let firstStart: number | undefined;
+    let notifiedStart = false;
     let lastByte: number | undefined;
     let started = false;
     let finished = false;
 
+    const notifyStart = () => {
+      if (!notifiedStart && firstStart !== undefined && context.currentTime >= firstStart) {
+        notifiedStart = true;
+        setStartedPath(path);
+      }
+    };
     const animate = () => {
+      notifyStart();
       analyser.getFloatTimeDomainData(samples);
       let sum = 0;
       for (const sample of samples) sum += sample * sample;
@@ -100,11 +111,13 @@ export function useStreamingTutorAudio(path: string | undefined, sound: boolean,
       source.connect(analyser);
       sources.add(source);
       source.onended = () => {
+        notifyStart();
         sources.delete(source);
         source.disconnect();
         settle();
       };
       if (nextStart <= context.currentTime) nextStart = context.currentTime + 0.045;
+      firstStart ??= nextStart;
       source.start(nextStart);
       nextStart += buffer.duration;
       update('playing');
@@ -113,7 +126,7 @@ export function useStreamingTutorAudio(path: string | undefined, sound: boolean,
 
     async function streamAudio(url: string) {
       try {
-        const response = await fetch(url, {
+        const response = await accountFetch(url, {
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(35_000)]),
         });
         const contentType = response.headers.get('content-type') ?? '';
@@ -188,7 +201,7 @@ export function useStreamingTutorAudio(path: string | undefined, sound: boolean,
 
   const status = !path || !sound ? 'idle' : state?.path === path ? state.status : 'loading';
   return {
-    mouth, status, stop,
+    mouth, status, stop, playbackStarted: Boolean(path && startedPath === path),
     pause: () => { if (status === 'playing') player.current?.pause(); },
     play: () => {
       if (status === 'blocked' || status === 'paused') player.current?.play();

@@ -1,0 +1,42 @@
+.account-page { max-width: 1060px; margin: auto; padding: clamp(42px, 7vw, 88px) clamp(22px, 5vw, 50px); }
+.account-eyebrow { color: #77766c; font-size: .65rem; font-weight: 700; letter-spacing: .13em; }
+.account-welcome { min-height: calc(100svh - 76px); display: flex; flex-direction: column; align-items: flex-start; justify-content: center; max-width: 800px; }
+.account-welcome h1 { margin: 22px 0; font-size: clamp(40px, 6vw, 64px); letter-spacing: -.05em; line-height: 1.08; }
+.account-welcome > p { max-width: 440px; line-height: 1.75; color: #686b6a; }
+.account-google, .account-primary { display: inline-flex; align-items: center; justify-content: center; gap: 12px; min-height: 48px; padding: 12px 20px; border: 1px solid #dcd9d0; border-radius: 12px; background: #fffefa; color: var(--ink); font-size: .9rem; font-weight: 700; transition: background .18s ease, transform .18s ease; }
+.account-google { margin: 15px 0; }
+.account-google-mark { font: 800 20px Manrope, sans-serif; color: #4a64b9; }
+.account-google:disabled { opacity: .5; cursor: default; }
+.account-google:not(:disabled):hover { background: #f0eee7; transform: translateY(-1px); }
+.account-welcome > small { color: #71736c; font-size: .75rem; }
+.account-back { margin-top: 40px; color: #686b6a; font-size: .85rem; text-decoration: underline; text-underline-offset: 4px; }
+.account-notice { margin-top: 12px; font-size: .85rem; }
+.account-text-button { padding: 3px 0; border: 0; background: none; color: #9c4635; text-decoration: underline; text-underline-offset: 3px; }
+.account-controls { display: flex; align-items: center; gap: 12px; }
+.account-controls > button { border: 0; background: transparent; padding: 8px; font-size: .8rem; }
+.account-controls .account-signin { border: 1px solid #dad7cf; border-radius: 999px; padding: 9px 15px; }
+.account-status { color: #77766c; font-size: .75rem; }
+.learning-page h1 { margin-top: 18px; font-size: clamp(30px, 4vw, 45px); letter-spacing: -.04em; }
+.learning-intro { color: var(--muted); line-height: 1.6; margin-bottom: 36px; }
+.learning-next { display: flex; align-items: center; gap: 22px; padding: 30px 0; border-block: 1px solid #dcd9d0; }
+.learning-next-icon { flex-shrink: 0; display: grid; place-items: center; width: 66px; height: 66px; border-radius: 22px; background: #eee3d7; color: #a65c44; }
+.learning-next h2 { margin: 8px 0; font-size: 23px; letter-spacing: -.03em; }
+.learning-next p { color: #686b6a; line-height: 1.6; margin: 0; font-size: .87rem; }
+.learning-next .account-primary { flex-shrink: 0; margin-left: auto; color: #fff; background: #ba5944; border-color: #ba5944; }
+.account-primary:hover { background: #9e4936; }
+.learning-section-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 18px; }
+.learning-section-heading h2 { margin-bottom: 8px; font-size: 23px; letter-spacing: -.02em; }
+.learning-page > .learning-section-heading { margin-top: 40px; margin-bottom: 20px; }
+.learning-notebook { border-inline-start: 2px solid #dfc7b5; padding: 2px 0 2px clamp(18px, 3vw, 32px); line-height: 1.8; max-width: 760px; overflow-wrap: anywhere; }
+.learning-notebook :is(h1, h2, h3) { font-family: Manrope, sans-serif; letter-spacing: -.025em; margin: 24px 0 10px; }
+.learning-notebook > :first-child { margin-top: 0; }
+.learning-notebook h1 { font-size: 1.5rem; }
+.learning-notebook h2 { font-size: 1.15rem; }
+.learning-notebook p, .learning-notebook li { color: #555b53; font-size: .9rem; }
+.learning-notebook li + li { margin-top: 6px; }
+.learning-notebook table { width: 100%; display: block; overflow: auto; border-collapse: collapse; }
+.learning-notebook :is(td, th) { padding: 7px 12px; border: 1px solid #dcd9d0; text-align: start; }
+.learning-notebook pre { overflow-x: auto; background: #eeece4; padding: 12px; }
+.learning-section-heading a { display: inline-flex; align-items: center; gap: 7px; color: #9c4635; font-size: .8rem; }
+@media (max-width: 700px) { .learning-next { flex-wrap: wrap; gap: 16px; } .learning-next > div:not(.learning-next-icon) { flex: 1; } .learning-next .account-primary { width: 100%; margin-left: 0; } .account-controls { gap: 5px; } .learning-section-heading { align-items: flex-start; } }
+@media (prefers-reduced-motion: reduce) { .account-google, .account-primary { transition: none; } }

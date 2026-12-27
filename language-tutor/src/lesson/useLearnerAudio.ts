@@ -52,7 +52,7 @@ export function useLearnerAudio(submit: (blob: Blob) => void) {
       device.take = undefined;
       setStatus('idle');
       if (blob.size < minPcmBytes || blob.size > maxPcmBytes) {
-        setError('That recording was too short. Hold while speaking, then release to send.');
+        setError('That recording was too short. Hold while speaking, then release to review.');
         return;
       }
       onSubmit.current(blob);

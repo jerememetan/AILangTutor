@@ -1,6 +1,49 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { extractAvatarStageDirections, promisesImmediateAvatarAction, requestedWaveOrClap } from './agent/avatarTools.ts';
 import { createRoomTurn, emptyLessonRoom, handleWhiteboardCommand, requestsWhiteboardNotes } from './agent/whiteboardTools.ts';
+
+test('recognizes a direct wave or clap request with modifiers', () => {
+  assert.equal(requestedWaveOrClap('Can you do a cheerful wave?'), 'wave');
+  assert.equal(requestedWaveOrClap('Hey, could you wave at me, please?'), 'wave');
+  assert.equal(requestedWaveOrClap('Can you please clap your hands?'), 'clap');
+  assert.equal(requestedWaveOrClap('Could you give me a few claps?'), 'clap');
+  for (const transcript of [
+    'Can you clap when I get it right?',
+    'Next time, can you wave?',
+    'Can you do a clap and wave?',
+    'Can you not clap?',
+    'Can you give me a sentence with wave?',
+    'How do you say “cheerful wave” in Korean?',
+  ]) assert.equal(requestedWaveOrClap(transcript), undefined, transcript);
+});
+
+test('checks for an immediate avatar promise without treating a future gesture as missing', () => {
+  for (const reply of [
+    'I’ll clap when you do well.',
+    'Next time, I’ll clap and wave.',
+    'If you get the next one right, I’ll clap.',
+    'I’ll clap once you finish the phrase.',
+  ]) assert.equal(promisesImmediateAvatarAction(reply), false, reply);
+
+  for (const reply of [
+    'I’ll clap once for that.',
+    'Sure, I’ll try a backflip!',
+    'You did well. I’ll clap now.',
+  ]) assert.equal(promisesImmediateAvatarAction(reply), true, reply);
+});
+
+test('takes avatar directions out of speech and preserves ordinary formatting', () => {
+  assert.deepEqual(extractAvatarStageDirections('Nice work! *claps*.'), {
+    action: 'clap', english: 'Nice work!',
+  });
+  assert.deepEqual(extractAvatarStageDirections('**Waves** Hi! (claps)'), {
+    action: 'wave', english: 'Hi!',
+  });
+  assert.equal(extractAvatarStageDirections('In English, “*claps*” describes an action.'), undefined);
+  assert.equal(extractAvatarStageDirections('Remember that *wave* can also be a noun.'), undefined);
+  assert.equal(extractAvatarStageDirections('I’ll clap when you do well.'), undefined);
+});
 
 test('handles a short whiteboard command and leaves other speech to the tutor', () => {
   const room = createRoomTurn(emptyLessonRoom, null);

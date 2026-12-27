@@ -1,6 +1,9 @@
-import { Link } from 'react-router';
+import { Link, NavLink } from 'react-router';
+import { useAccount } from '../account/AccountProvider';
 
 export default function Header() {
+  const account = useAccount();
+  const displayName = typeof account.user?.user_metadata.given_name === 'string' ? account.user.user_metadata.given_name : 'Learner';
   return (
     <header className="topbar">
       <Link className="brand" to="/" aria-label="Go to tutor selection">
@@ -8,13 +11,16 @@ export default function Header() {
         <span>verba</span>
       </Link>
       <nav className="topnav" aria-label="Main navigation">
-        <button className="nav-link active">My learning</button>
-        <button className="nav-link">Explore</button>
-        <button className="nav-link">Progress</button>
+        <NavLink className="nav-link" to="/learning">My learning</NavLink>
+        <NavLink className="nav-link" to="/" end>Explore</NavLink>
       </nav>
-      <button className="profile-button" aria-label="Profile">
-        J
-      </button>
+      <div className="account-controls">
+        {account.loading ? <span className="account-status">Connecting…</span> : account.user ? <>
+          <Link className="profile-button" style={{ display: 'grid', placeItems: 'center' }} to="/learning" aria-label={`${displayName}’s learning`}>{displayName[0].toUpperCase()}</Link>
+          <button onClick={() => void account.signOut()}>Sign out</button>
+        </> : <Link className="account-signin account-status" to="/learning">Sign in</Link>}
+        {account.error && account.user && <span className="account-status" role="alert">{account.error}</span>}
+      </div>
     </header>
   );
 }

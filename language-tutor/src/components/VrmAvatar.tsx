@@ -1,12 +1,15 @@
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import * as THREE from 'three';
 import type { VRM } from '@pixiv/three-vrm';
 
 import { avatarMotionSettings } from '../data/avatarMotionSettings';
+import type { AvatarActionOutcome, AvatarPosition, AvatarState } from '../lesson/room-state';
+import createVrmActions, { stageOffsets } from './createVrmActions';
 import createVrmModelCache, { type LoadedVrm } from './vrmModelCache';
 
 const noPreloads: string[] = [];
 export type ModelStatus = 'loading' | 'ready' | 'unavailable';
+export type AvatarFraming = 'call' | 'stage';
 
 type VrmAvatarProps = {
   src?: string;
@@ -14,9 +17,13 @@ type VrmAvatarProps = {
   preloadSources?: string[];
   onPreviewReady?: (id: string) => void;
   pickerRotation?: RefObject<number>;
-  framing?: 'call';
+  framing?: AvatarFraming;
   mouth?: RefObject<number>;
   onModelStatus?: (status: ModelStatus) => void;
+  avatarState?: AvatarState;
+  actionReady?: boolean;
+  onAvatarActionStart?: (id: string) => void;
+  onAvatarActionEnd?: (id: string, outcome: AvatarActionOutcome) => void;
 };
 
 /** Loads a local VRM and renders an animated tutor into its host element. */
@@ -29,6 +36,10 @@ export default function VrmAvatar({
   framing,
   mouth,
   onModelStatus,
+  avatarState,
+  actionReady = true,
+  onAvatarActionStart,
+  onAvatarActionEnd,
 }: VrmAvatarProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewer = useRef<{
@@ -43,6 +54,17 @@ export default function VrmAvatar({
   const inPicker = Boolean(previewId);
   const [loaded, setLoaded] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
+  const actionInput = useRef({ avatarState, actionReady, onAvatarActionStart, onAvatarActionEnd });
+  const handledAction = useRef<string>(undefined);
+
+  useLayoutEffect(() => {
+    actionInput.current = { avatarState, actionReady, onAvatarActionStart, onAvatarActionEnd };
+    const action = avatarState?.action;
+    if (unavailable && action?.status === 'queued' && action.id !== handledAction.current) {
+      handledAction.current = action.id;
+      onAvatarActionEnd?.(action.id, 'unavailable');
+    }
+  }, [avatarState, actionReady, onAvatarActionStart, onAvatarActionEnd, unavailable]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -106,6 +128,10 @@ export default function VrmAvatar({
     const fill = new THREE.DirectionalLight(0xd8e8ff, 0.8);
     fill.position.set(3, 1.5, -2);
     scene.add(fill);
+    const lens = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let laneScale = 1;
+    const stageX = (position: AvatarPosition) => stageOffsets[position] * laneScale;
 
     function resize() {
       if (!host || !host.clientWidth || !host.clientHeight) return;
@@ -114,17 +140,19 @@ export default function VrmAvatar({
         const distance = Math.max(4.65, 1.85 / camera.aspect);
         camera.position.set(0, 1.16, distance);
         camera.lookAt(0, 1.03, 0);
-      } else if (framing === 'call') {
+      } else if (framing) {
         const avatar = viewer.current?.model?.avatar;
         const head = avatar?.humanoid.getNormalizedBoneNode('head');
         const hips = avatar?.humanoid.getNormalizedBoneNode('hips');
-        const headHeight = head?.getWorldPosition(new THREE.Vector3()).y ?? 1.7;
-        const hipHeight = hips?.getWorldPosition(new THREE.Vector3()).y ?? 0.91;
+        const headHeight = head ? subject.worldToLocal(head.getWorldPosition(new THREE.Vector3())).y : 1.7;
+        const hipHeight = hips ? subject.worldToLocal(hips.getWorldPosition(new THREE.Vector3())).y : 0.91;
         const top = Math.max(headHeight + 0.22, 2.11);
         const bottom = Math.min(hipHeight - 0.04, top - 0.94);
         const target = (top + bottom) / 2;
         const fit = Math.max((top - bottom) / 2, 0.44 / camera.aspect);
-        const distance = fit / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) + 0.22;
+        const distance = fit / lens + .22;
+        // Shorten the steps on narrow screens so the close-up can stay fixed.
+        laneScale = Math.min(1, distance * lens * camera.aspect * .40 / stageOffsets.right);
         camera.position.set(0, target, distance);
         camera.lookAt(0, target, 0);
       }
@@ -139,7 +167,8 @@ export default function VrmAvatar({
     let elapsed = 0;
     let pickerElapsed = 0;
     let lastModel: LoadedVrm | undefined;
-    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let motion: ReturnType<typeof createVrmActions> | undefined;
+    let playing: { id: string; clip: ReturnType<ReturnType<typeof createVrmActions>['start']> } | undefined;
     const { pickerAngleDegrees, amplitudeDegrees, periodSeconds } = avatarMotionSettings.stageTurn;
     const baseAngle = inPicker ? THREE.MathUtils.degToRad(pickerAngleDegrees) : 0;
     const swayAngle = THREE.MathUtils.degToRad(amplitudeDegrees);
@@ -154,8 +183,37 @@ export default function VrmAvatar({
         : Math.sin(elapsed * radiansPerSecond) * swayAngle;
       const model = viewer.current?.model;
       pickerElapsed = model === lastModel && !reducedMotion.matches ? pickerElapsed + delta : 0;
+      if (model !== lastModel && framing === 'stage') {
+        motion = model && createVrmActions(model.avatar, subject, camera.position);
+        playing = undefined;
+      }
       lastModel = model;
-      model?.updateMotion(inPicker ? pickerElapsed : elapsed, delta, mouth?.current ?? 0);
+      const { avatarState: room, actionReady: ready, onAvatarActionEnd: report } = actionInput.current;
+      const action = room?.action;
+      if (ready && motion && room && action?.status === 'queued' && action.id !== handledAction.current && !playing) {
+        handledAction.current = action.id;
+        if (reducedMotion.matches) report?.(action.id, 'unavailable');
+        else {
+          subject.position.x = stageX(room.position);
+          playing = { id: action.id, clip: motion.start(action.name, room.position, stageX) };
+          actionInput.current.onAvatarActionStart?.(action.id);
+        }
+      }
+      if (playing && (!room || reducedMotion.matches)) {
+        motion?.reset();
+        subject.position.x = stageX(room?.position ?? 'center');
+        report?.(playing.id, 'unavailable');
+        playing = undefined;
+      }
+      if (!playing && action?.status !== 'queued') subject.position.x = stageX(room?.position ?? 'center');
+      model?.updateMotion(inPicker ? pickerElapsed : elapsed, delta, mouth?.current ?? 0, playing && (() => {
+        if (!playing?.clip.update(delta)) return;
+        const finished = playing;
+        motion?.reset();
+        subject.position.x = stageX(finished.clip.destination);
+        playing = undefined;
+        report?.(finished.id, 'completed');
+      }));
       state.draw();
     };
     render();
@@ -194,7 +252,7 @@ export default function VrmAvatar({
       if (model) {
         subject.add(model.avatar.scene);
         if (inPicker) model.updateMotion(0, 0, 0);
-        if (framing === 'call') state.resize();
+        if (framing) state.resize();
       }
       if (previewId) {
         if (pickerRotation) pickerRotation.current = 0;

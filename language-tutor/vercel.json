@@ -1,0 +1,17 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "vite",
+  "regions": ["dub1"],
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist",
+  "functions": {
+    "api/verba.ts": { "maxDuration": 120 }
+  },
+  "rewrites": [
+    { "source": "/api/lesson/:path*", "destination": "/api/verba?route=lesson/:path*" },
+    { "source": "/api/account/:path*", "destination": "/api/verba?route=account/:path*" },
+    { "source": "/tutors/:path*", "destination": "/index.html" },
+    { "source": "/learning", "destination": "/index.html" },
+    { "source": "/auth/callback", "destination": "/index.html" }
+  ]
+}

@@ -14,9 +14,15 @@ export const minPcmBytes = pcmSampleRate * 2 / 10;
 export const maxPcmBytes = pcmSampleRate * 2 * maxRecordingMs / 1000;
 
 export type TutorReply = { english: string; korean: string | null; prompt: string };
+export type ToolMode = 'native' | 'restricted';
+export type RoomCall = {
+  name: string;
+  source: 'native' | 'structured' | 'server';
+  error?: string;
+};
 export type ChatMessage =
   | { id: string; speaker: 'tutor'; reply: TutorReply }
-  | { id: string; speaker: 'learner'; text: string; kind: 'speech' | 'hint' };
+  | { id: string; speaker: 'learner'; text: string; kind: 'speech' | 'text' | 'hint' };
 export type GoalEvidence = { goal: GoalId; turnId: string; quote: string };
 export type Recap = {
   completed: GoalEvidence[];
@@ -28,6 +34,9 @@ export type SessionView = Recap & {
   activeGoal: GoalId | null;
   discussing?: boolean;
   roomState: RoomState;
+  toolMode: ToolMode;
+  roomCalls: RoomCall[];
+  replyActionId?: string;
   reply: TutorReply;
   audioPath: string;
   messages: ChatMessage[];
