@@ -258,7 +258,8 @@ export function createRealtimeProvider(env: NodeJS.ProcessEnv, connect = connect
         },
         transcribe: (audio) => run((connected, activeSignal) => transcribeLearner(connected, activeSignal, audio, true)),
         remember: (previous, context) => run((connected, activeSignal) => runAgentTurn(
-          connected, activeSignal, { finalTool: memoryTool, actions: [], maxTokens: 2000 }, useTools,
+          // Use the same output budget as lesson planning. A larger request may be rejected by the workspace.
+          connected, activeSignal, { finalTool: memoryTool, actions: [], maxTokens: agentTools.lessonPlan.maxTokens }, useTools,
           memoryInstructions(previous, context), readMemory,
         )),
         evaluate: (audio, context, roomTurn) => run(async (connected, activeSignal) => {

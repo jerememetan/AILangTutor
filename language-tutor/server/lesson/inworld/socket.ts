@@ -40,6 +40,12 @@ function diagnosticCode(value: unknown): string | undefined {
   if (typeof value === 'string' && /^[a-zA-Z0-9_.-]{1,48}$/.test(value)) return value;
 }
 
+function outputBudgetDiagnostic(error?: RealtimeErrorDetails) {
+  // The provider's full error message can include private request data. Report the known field only.
+  return typeof error?.message === 'string' && /max[_ ](?:output[_ ]|completion[_ ])?tokens|output token (?:limit|budget|maximum)/i.test(error.message)
+    ? 'provider mentioned the output-token limit' : undefined;
+}
+
 export function send(socket: WebSocket, event: object) {
   socket.send(JSON.stringify(event));
 }
@@ -77,7 +83,7 @@ export function exchange<T>(
           if (toolCallingRestricted(event.error)) {
             throw new ToolCallingRestrictedError(stage, 'tool calling is restricted');
           }
-          const details = [event.error?.type, event.error?.code, event.error?.param].map(diagnosticCode).filter(Boolean);
+          const details = [...[event.error?.type, event.error?.code, event.error?.param].map(diagnosticCode), outputBudgetDiagnostic(event.error)].filter(Boolean);
           throw new InworldRealtimeError(stage, ['request rejected', ...details].join(', '));
         }
         const result = receive(event);
@@ -103,7 +109,7 @@ export function requestOutput(
   let responseId: string | undefined;
   const calls = new Map<string, ToolCall>();
   const textParts: string[] = [];
-  return exchange(socket, signal, stage, (event) => {
+  return exchange(socket, signal, `${stage} [max_output_tokens=${maxTokens}]`, (event) => {
     if (event.type === 'response.created' && event.response && event.response.metadata?.request_id === requestId) {
       responseId = event.response.id;
     }
@@ -128,8 +134,8 @@ export function requestOutput(
         if (toolCallingRestricted(details?.error)) {
           throw new ToolCallingRestrictedError(stage, 'tool calling is restricted');
         }
-        const codes = [event.response.status, details?.reason, details?.error?.type, details?.error?.code]
-          .map(diagnosticCode).filter(Boolean);
+        const codes = [...[event.response.status, details?.reason, details?.error?.type, details?.error?.code, details?.error?.param]
+          .map(diagnosticCode), outputBudgetDiagnostic(details?.error)].filter(Boolean);
         throw new InworldRealtimeError(stage, ['model response did not complete', ...codes].join(', '));
       }
       return { calls: [...calls.values()].sort((a, b) => a.index - b.index), text: textParts.join('').trim() };

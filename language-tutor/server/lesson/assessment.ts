@@ -20,14 +20,14 @@ export const assessmentSchema = {
   required: ['verdict', 'evidence', 'english', 'korean', 'gaveExample'],
 };
 
+export class AssessmentFormatError extends Error {}
+
 export function readAssessment(output: string): Assessment {
   const result = JSON.parse(output);
-  if (
-    !assessmentSchema.properties.verdict.enum.includes(result?.verdict) ||
-    typeof result.english !== 'string' || !result.english.trim() || result.english.length > 420 ||
-    (result.korean !== null && (typeof result.korean !== 'string' || result.korean.length > 160)) ||
-    (result.evidence !== null && (typeof result.evidence !== 'string' || result.evidence.length > 200)) ||
-    typeof result.gaveExample !== 'boolean'
-  ) throw new Error('Assessment format invalid');
+  if (!assessmentSchema.properties.verdict.enum.includes(result?.verdict)) throw new AssessmentFormatError('Invalid or missing verdict.');
+  if (typeof result.english !== 'string' || !result.english.trim() || result.english.length > 420) throw new AssessmentFormatError('english must be non-empty text of at most 420 characters.');
+  if (result.korean !== null && (typeof result.korean !== 'string' || result.korean.length > 160)) throw new AssessmentFormatError('korean must be null or text of at most 160 characters.');
+  if (result.evidence !== null && (typeof result.evidence !== 'string' || result.evidence.length > 200)) throw new AssessmentFormatError('evidence must be null or text of at most 200 characters.');
+  if (typeof result.gaveExample !== 'boolean') throw new AssessmentFormatError('gaveExample must be a boolean.');
   return result as Assessment;
 }

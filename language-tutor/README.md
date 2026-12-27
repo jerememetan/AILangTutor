@@ -42,6 +42,8 @@ For a local production build, run `npm run build` and open [http://127.0.0.1:878
 
 Supabase is used for **Google authentication only**. Learning storage is one ordinary Markdown file per account, at `language-tutor/.data/learning/<verified-user-id>/korean.md`. Jiwon reads it when planning a lesson and updates it during practice using the app's validated evidence. **My learning** displays this same document. Written practice, helped attempts, independent spoken demonstrations, and next steps stay distinct. Each visit opens a fresh call informed by the notes; it does not restore an old voice room.
 
+If a notebook update fails, the already accepted tutor reply and in-session progress remain available. Verba shows a warning, preserves the previously saved file, and retries unsaved messages in order after the next accepted turn or when the lesson ends. A failed final save means the latest unsaved practice may not carry into the next lesson. Run `npm run check:memory` in a separate terminal to test the configured Inworld notebook generation with synthetic learner data, without changing saved learner notes.
+
 To connect Google sign-in:
 
 1. Create a Supabase project. In its Google authentication provider settings, enable Google and follow the linked Google Cloud setup to supply an OAuth client ID and secret. Register Supabase's displayed callback URL with the Google OAuth client. Google credentials stay in Supabase, not in this app.

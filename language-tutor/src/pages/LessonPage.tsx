@@ -183,6 +183,12 @@ function LessonRoom({ tutor, level, back }: { tutor: Tutor; level: LevelId; back
             <LessonDockButton icon={PhoneOff} label={activeChallenge ? 'End challenge' : 'End lesson'}
               disabled={Boolean(recap)} onClick={end} danger />
           </LessonDock>
+          {session.learningNotesPending && (
+            <p className="lesson-error" role="status">
+              {recap ? 'Some learning notes could not be saved. Your previous notes have not been overwritten.'
+                : 'Learning notes could not be saved yet. Keep practising; Verba will try again on your next turn.'}
+            </p>
+          )}
           {!recap && (
             <div className="lesson-turn">
               {canCapture && (

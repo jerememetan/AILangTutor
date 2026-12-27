@@ -1,4 +1,7 @@
 import { InworldRealtimeError, requestOutput, sendToolOutput } from '../inworld/socket.ts';
+import { LessonPlanFormatError } from '../lessonPlan.ts';
+import { LearningMemoryFormatError } from '../learningMemory.ts';
+import { AssessmentFormatError } from '../assessment.ts';
 import { responseInstructions } from './prompts.ts';
 import type { AgentStage } from './tools.ts';
 import { agentTools } from './tools.ts';
@@ -83,8 +86,12 @@ export async function runAgentTurn<T>(
         }
       }
       value = parse(output);
-    } catch {
-      throw new InworldRealtimeError(tool.name, 'model output did not match the lesson format');
+    } catch (error) {
+      const mode = useTools ? 'native' : 'structured text';
+      const diagnostic = error instanceof LessonPlanFormatError || error instanceof LearningMemoryFormatError || error instanceof AssessmentFormatError ? error.message
+        : error instanceof SyntaxError ? 'Invalid JSON.' : 'Response validation failed.';
+      throw new InworldRealtimeError(tool.name,
+        `model output did not match the lesson format; ${mode}, ${output.length} characters; ${diagnostic}`);
     }
     if (call) sendToolOutput(socket, call, { received: true });
     return value;

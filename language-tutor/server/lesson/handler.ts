@@ -44,7 +44,7 @@ type ChallengeSession = {
   pendingTurn?: PendingTurn;
 };
 type Session = {
-  persist?: () => Promise<void>;
+  persist?: () => Promise<boolean>;
   learningMemory?: string;
   id: string;
   owner: string;
@@ -81,11 +81,17 @@ function pendingReply(pending: PendingTurn | undefined, id: string) {
     : problem(409, 'The previous turn is still processing. Try again shortly.');
 }
 
-function processTurn(state: { pendingTurn?: PendingTurn; persist?: () => Promise<void> }, id: string, work: () => Promise<Response>) {
-  const response = Promise.resolve().then(work).then(async (result) => {
-    if (result.ok) await state.persist?.();
-    return result;
-  }).finally(() => { state.pendingTurn = undefined; });
+async function saveLearningNotes(response: Response, persist?: () => Promise<boolean>) {
+  if (response.ok && persist) {
+    const saved = await persist();
+    response.headers.set('X-Verba-Learning-Notes', saved ? 'saved' : 'pending');
+  }
+  return response;
+}
+
+function processTurn(state: { pendingTurn?: PendingTurn; persist?: () => Promise<boolean> }, id: string, work: () => Promise<Response>) {
+  const response = Promise.resolve().then(work).then((result) => saveLearningNotes(result, state.persist))
+    .finally(() => { state.pendingTurn = undefined; });
   state.pendingTurn = { id, response };
   return response.then((result) => result.clone());
 }
@@ -397,17 +403,28 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
   const accounts = options.accounts;
 
   function attachLearningFile(session: Session) {
-    let savedSignature = JSON.stringify(session.messages);
-    let pending: Promise<void> | undefined;
+    // Track an acknowledged prefix rather than taking only the most recent messages.
+    // A prolonged provider outage must not silently discard earlier unsaved turns.
+    let savedMessageCount = session.messages.length;
+    let pending: Promise<boolean> | undefined;
     session.persist = () => {
       if (pending) return pending;
-      const signature = JSON.stringify(session.messages);
-      if (signature === savedSignature) return Promise.resolve();
-      const context = structuredClone(memoryContext(session.level, session.plan, session.progress, session.messages,
+      const end = Math.min(session.messages.length, savedMessageCount + 8);
+      if (end === savedMessageCount) return Promise.resolve(true);
+      const context = structuredClone(memoryContext(session.level, session.plan, session.progress, session.messages.slice(savedMessageCount, end),
         session.challenge?.latest.status === 'complete' ? session.challenge.latest.results : undefined));
-      pending = accounts!.files.update(session.owner, (previous) => session.room.remember(previous, context)).then((markdown) => {
+      pending = Promise.resolve().then(() => accounts!.files.update(session.owner, (previous) => session.room.remember(previous, context))).then((markdown) => {
         session.learningMemory = markdown;
-        savedSignature = signature;
+        savedMessageCount = end;
+        return savedMessageCount === session.messages.length;
+      }).catch((error: unknown) => {
+        // A notebook failure must not discard an already accepted reply or block the room.
+        // Keep the previous file and retry the unsaved changes after the next accepted turn.
+        const code = (error as NodeJS.ErrnoException | undefined)?.code;
+        const detail = error instanceof InworldRealtimeError ? error.message
+          : typeof code === 'string' && /^[A-Z0-9_]{1,32}$/.test(code) ? `File error ${code}.` : 'Learning file update failed.';
+        console.warn('[Verba] Learning notes not saved. ' + detail);
+        return false;
       }).finally(() => { pending = undefined; });
       return pending;
     };
@@ -420,11 +437,20 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
       return problem(403, 'Open the lesson from Verba.');
     }
     if (accounts === null) return problem(503, 'Google sign-in is not configured on this server yet.');
-    const owner = accounts ? await accounts.authenticate(request) : browserId(request);
+    let owner: string | null | undefined;
+    try { owner = accounts ? await accounts.authenticate(request) : browserId(request); }
+    catch {
+      console.warn('[Verba] Account verification unavailable.');
+      return problem(503, 'Your account could not be verified right now. Try again.');
+    }
     if (accounts && !owner) return problem(401, 'Sign in with Google to continue.');
     if (url.pathname === '/api/account/learning' && request.method === 'GET') {
       if (!accounts || !owner) return problem(401, 'Sign in to read your learning notes.');
-      return json({ markdown: await accounts.files.read(owner) });
+      try { return json({ markdown: await accounts.files.read(owner) }); }
+      catch {
+        console.warn('[Verba] Learning notes could not be loaded.');
+        return problem(503, 'Your learning notes could not be loaded. Try again.');
+      }
     }
     if (!provider) return problem(503, 'Live voice requires an Inworld API key on the lesson server.');
     if (!voice) return problem(503, 'Configure an ElevenLabs API key and Jiwon’s voice ID on the lesson server.');
@@ -445,7 +471,7 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
       }
       const existing = [...sessions.values()].find((candidate) =>
         owner && candidate.owner === owner && candidate.entryId === entryId);
-      if (existing) { await existing.persist?.(); return json({ sessionId: existing.id, view: existing.latest }); }
+      if (existing) return saveLearningNotes(json({ sessionId: existing.id, view: existing.latest }), existing.persist);
       const key = `${owner ?? ''}/${entryId}`;
       let pending = planning.get(key);
       if (!pending) {
@@ -504,12 +530,10 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
     if (!session || !owner || owner !== session.owner) {
       return problem(404, 'This lesson is unavailable. Return to the level picker to start again.');
     }
-    // A failed note write must be resolved before another accepted turn changes the record.
-    if (!session.ended && !session.pendingTurn && !session.challenge?.pendingTurn) await session.persist?.();
     session.lastActivity = now;
     if (match[2] === 'end' && request.method === 'POST') {
       session.ended = true;
-      await session.persist?.();
+      const response = await saveLearningNotes(json(recap(session.progress)), session.persist);
       session.persist = undefined;
       session.controller.abort();
       session.audio.clear();
@@ -520,7 +544,7 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
       session.roomState = emptyLessonRoom;
       session.latest.roomState = roomSnapshot(emptyLessonRoom);
       session.challenge = null;
-      return json(recap(session.progress));
+      return response;
     }
     if (session.ended) return problem(409, 'This lesson has ended.');
 
@@ -553,7 +577,7 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
         case 'challenge/start':
           return startChallenge(session);
         case 'challenge/turns':
-          { const response = await submitChallengeTurn(request, session); if (response.ok) await session.persist?.(); return response; }
+          return saveLearningNotes(await submitChallengeTurn(request, session), session.persist);
         case 'challenge/end':
           if (session.challenge === undefined && !session.challengeStart) return turnConflict();
           session.challenge = null;
@@ -571,7 +595,7 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
     }
     if (session.ended) return problem(409, 'This lesson has ended.');
     const cached = session.turnResults.get(id);
-    if (cached) { await session.persist?.(); return json({ ...cached, roomState: roomSnapshot(session.roomState) }); }
+    if (cached) return saveLearningNotes(json({ ...cached, roomState: roomSnapshot(session.roomState) }), session.persist);
     const pending = pendingReply(session.pendingTurn, id);
     if (pending) return pending;
     if (session.challengeStart || session.challenge?.latest.status === 'active') {
@@ -650,6 +674,9 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
   }
   return async (request: Request): Promise<Response> => {
     try { return await handle(request); }
-    catch { return problem(503, 'Your learning notes could not be saved or loaded. Retry this turn before continuing.'); }
+    catch {
+      console.warn('[Verba] Unexpected lesson request failure.');
+      return problem(503, 'The lesson request could not be completed. Try again.');
+    }
   };
 }

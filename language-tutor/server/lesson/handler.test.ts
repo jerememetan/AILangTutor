@@ -172,7 +172,25 @@ test('signed-in learners read their own Markdown and Jiwon reads and updates it 
   assert.equal((await handler(signed(new Request(`${base}/${session.sessionId}/end`, { method: 'POST' }), bob))).status, 404);
 });
 
-test('a failed learning-note write can retry without grading the same answer twice', async () => {
+test('authentication outages and notebook read failures have distinct errors', async () => {
+  const owner = randomUUID();
+  let authUnavailable = true;
+  const accounts = { authenticate: async () => {
+    if (authUnavailable) throw new Error('identity service unavailable');
+    return owner;
+  }, files: { read: async () => { throw new Error('cannot read notes'); }, update: async () => '' } };
+  const handler = createLessonHandler(fixtureProvider(), fixtureVoice, { accounts });
+  const request = () => new Request('http://localhost/api/account/learning');
+  const auth = await handler(request());
+  assert.equal(auth.status, 503);
+  assert.match((await auth.json()).error, /account could not be verified/);
+  authUnavailable = false;
+  const notes = await handler(request());
+  assert.equal(notes.status, 503);
+  assert.match((await notes.json()).error, /learning notes could not be loaded/);
+});
+
+test('a failed learning-note write does not block accepted replies or later turns and can retry without regrading', async () => {
   const user = randomUUID();
   let fail = true, assessments = 0, markdown = '';
   const accounts = { authenticate: async () => user, files: {
@@ -188,10 +206,28 @@ test('a failed learning-note write can retry without grading the same answer twi
   const response = await handler(entryRequest('beginner'));
   const session = { cookie: '', ...await response.json() };
   const id = randomUUID();
-  assert.equal((await handler(turn(session, 'goal-1', clips.greeting, id))).status, 503);
-  fail = false;
-  assert.equal((await handler(turn(session, 'goal-1', clips.greeting, id))).status, 200);
+  const first = await handler(turn(session, 'goal-1', clips.greeting, id));
+  assert.equal(first.status, 200);
+  assert.equal(first.headers.get('X-Verba-Learning-Notes'), 'pending');
+  const view = await first.json() as SessionView;
+  assert.equal(view.activeGoal, 'goal-2');
+  assert.equal(view.completed.length, 1);
+  assert.equal(markdown, '');
+  const repeat = await handler(turn(session, 'goal-1', clips.greeting, id));
+  assert.equal(repeat.status, 200);
+  assert.equal(repeat.headers.get('X-Verba-Learning-Notes'), 'pending');
   assert.equal(assessments, 1);
+  const nextId = randomUUID();
+  const second = await handler(turn(session, 'goal-2', clips.name, nextId));
+  assert.equal(second.status, 200);
+  assert.equal(second.headers.get('X-Verba-Learning-Notes'), 'pending');
+  assert.equal((await second.json() as SessionView).completed.length, 2);
+  fail = false;
+  const recovered = await handler(turn(session, 'goal-2', clips.name, nextId));
+  assert.equal(recovered.status, 200);
+  assert.equal(recovered.headers.get('X-Verba-Learning-Notes'), 'saved');
+  assert.equal(assessments, 2);
+  assert.ok(markdown.includes(clips.name));
   assert.match(markdown, /안녕하십니까/);
 });
 
@@ -206,6 +242,35 @@ test('written practice is labelled as text and has no spoken evidence in the mem
   assert.equal((await handler(confirmedRequest(session, clips.greeting))).status, 200);
   assert.equal(context.goals[0].evidence, null);
   assert.equal(context.conversation.find((item: ChatMessage) => item.speaker === 'learner').kind, 'text');
+});
+
+test('a notebook outage retains the older unsaved turns until they can be summarized', async () => {
+  const user = randomUUID();
+  let fail = true;
+  let markdown = '';
+  const accounts = { authenticate: async () => user, files: {
+    read: async () => markdown,
+    update: async (_id: string, edit: (text: string) => Promise<string>) => {
+      if (fail) throw new Error('notebook unavailable');
+      return markdown = await edit(markdown);
+    },
+  } };
+  const handler = createLessonHandler(fixtureProvider(), fixtureVoice, { accounts });
+  const response = await handler(entryRequest('beginner'));
+  const session = { cookie: '', ...await response.json() };
+  for (let index = 1; index <= 6; index++) {
+    const result = await handler(confirmedRequest(session, `Korean practice topic ${index}`));
+    assert.equal(result.status, 200);
+    assert.equal(result.headers.get('X-Verba-Learning-Notes'), 'pending');
+  }
+  fail = false;
+  const first = await handler(confirmedRequest(session, 'Korean practice topic 7'));
+  assert.equal(first.headers.get('X-Verba-Learning-Notes'), 'pending');
+  assert.ok(markdown.includes('Korean practice topic 1'));
+  assert.ok(!markdown.includes('Korean practice topic 7'));
+  const second = await handler(confirmedRequest(session, 'Korean practice topic 8'));
+  assert.equal(second.headers.get('X-Verba-Learning-Notes'), 'saved');
+  for (let index = 1; index <= 8; index++) assert.ok(markdown.includes(`Korean practice topic ${index}`));
 });
 
 function reviewRequest(session: TestSession, text = clips.greeting, challengeTurn?: ChallengeTurn, draftId = randomUUID()) {
@@ -414,12 +479,47 @@ function sendToolResult(socket: FakeInworldSocket, request: ClientEvent, result:
 
 const pcmClip = new Blob([new Uint8Array(minPcmBytes)], { type: pcmAudioType });
 
+test('restricted Inworld notebook generation uses the accepted lesson output budget', async () => {
+  const controller = new AbortController();
+  let notebookRequests = 0;
+  const provider = createRealtimeProvider({ INWORLD_API_KEY: 'fake' }, () => new FakeInworldSocket((socket, event) => {
+    if (event.type === 'session.update') socket.emit({ type: 'session.updated' });
+    if (event.type !== 'response.create' || !event.response) return;
+    if (event.response.tools) {
+      socket.emit({ type: 'error', error: { message: 'Tool calling is currently restricted on your plan.' } });
+      return;
+    }
+    if (event.response.max_output_tokens > 1000) {
+      socket.emit({ type: 'error', error: { type: 'invalid_request_error', code: 'invalid_request', param: 'max_output_tokens' } });
+      return;
+    }
+    const isNotebook = event.response.instructions.includes('private notebook update');
+    if (isNotebook) notebookRequests++;
+    const response = { id: 'structured-response', metadata: event.response.metadata };
+    socket.emit({ type: 'response.created', response });
+    socket.emit({ type: 'response.output_text.done', response_id: response.id, text: JSON.stringify(isNotebook
+      ? { markdown: '# Korean\nCurrent level: New to it\nPractised syllable blocks in writing.' } : modelAgenda('beginner')) });
+    socket.emit({ type: 'response.done', response: { ...response, status: 'completed' } });
+  }) as unknown as WebSocket);
+  assert.ok(provider);
+  try {
+    const room = provider.room(controller.signal);
+    await room.plan('beginner');
+    assert.equal(room.toolMode, 'restricted');
+    const notes = await room.remember('', { date: '2026-12-27', level: 'beginner', goals: [], conversation: [] });
+    assert.match(notes, /Practised syllable blocks in writing/);
+    assert.equal(notebookRequests, 1);
+  } finally { controller.abort(); }
+});
+
 test('Inworld edits the Korean Markdown using previous notes and verified lesson facts', async () => {
   const controller = new AbortController();
   const provider = createRealtimeProvider({ INWORLD_API_KEY: 'fake' }, () => new FakeInworldSocket((socket, event) => {
     if (event.type === 'session.update') socket.emit({ type: 'session.updated' });
     if (event.type !== 'response.create') return;
     assert.equal(event.response?.tools?.[0].name, 'write_learning_memory');
+    assert.equal(event.response?.tools?.[0].type, 'function');
+    assert.ok(event.response!.max_output_tokens <= 1000);
     assert.match(event.response?.instructions ?? '', /previousMarkdown/);
     assert.match(event.response?.instructions ?? '', /verifiedLesson/);
     assert.match(event.response?.instructions ?? '', /spoken independently/);
@@ -1638,6 +1738,42 @@ test('rejects invalid generated agendas and lets the learner retry lesson setup'
   assert.equal(invalid.status, 502);
   assert.equal(invalid.headers.get('set-cookie'), null);
   assert.equal((await enter(handler, 'beginner', entryId)).view.agenda.goals.length, 2);
+});
+
+test('restricted lesson planning reports the specific invalid field without exposing model text', async () => {
+  const privateText = 'private learner note must not appear in diagnostics';
+  const valid = modelAgenda('beginner');
+  const cases = [
+    { output: `{"title":"${privateText}",`, error: /Invalid JSON \(starts with object: true, ends with object: false\)/ },
+    { output: JSON.stringify({ ...valid, title: privateText, goals: valid.goals.slice(0, 1) }), error: /Expected 2 speaking goals for beginner; received 1/ },
+    { output: JSON.stringify({ ...valid, title: privateText, goals: [{ ...valid.goals[0], hint: undefined }, valid.goals[1]] }), error: /goals\[0\]\.hint must be a string/ },
+    { output: JSON.stringify({ ...valid, opening: privateText.repeat(10) }), error: /opening has \d+ characters; maximum 250/ },
+    { output: JSON.stringify({ ...valid, title: privateText, goals: [{ ...valid.goals[0], example: 'Hello' }, valid.goals[1]] }), error: /goals\[0\]\.example must include Hangul/ },
+  ];
+  for (const { output, error } of cases) {
+    const controller = new AbortController();
+    const provider = createRealtimeProvider({ INWORLD_API_KEY: 'fake' }, () => new FakeInworldSocket((socket, event) => {
+      if (event.type === 'session.update') socket.emit({ type: 'session.updated' });
+      if (event.type !== 'response.create' || !event.response) return;
+      if (event.response.tools) {
+        socket.emit({ type: 'error', error: { message: 'Tool calling is currently restricted on your plan.' } });
+        return;
+      }
+      const response = { id: 'lesson-plan', metadata: event.response.metadata };
+      socket.emit({ type: 'response.created', response });
+      socket.emit({ type: 'response.output_text.done', response_id: response.id, text: output });
+      socket.emit({ type: 'response.done', response: { ...response, status: 'completed' } });
+    }) as unknown as WebSocket);
+    assert.ok(provider);
+    try {
+      await assert.rejects(provider.room(controller.signal).plan('beginner'), (reason: Error) => {
+        assert.match(reason.message, /plan_speaking_lesson.*structured text/);
+        assert.match(reason.message, error);
+        assert.ok(!reason.message.includes(privateText));
+        return true;
+      });
+    } finally { controller.abort(); }
+  }
 });
 
 test('closing an active room aborts assessment and does not allow a late result to advance', async () => {

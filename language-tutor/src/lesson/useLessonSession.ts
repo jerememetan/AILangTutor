@@ -74,6 +74,7 @@ export function useLessonSession(level: LevelId) {
   const [pending, setPending] = useState(false);
   const [roomExpired, setRoomExpired] = useState(false);
   const [error, setError] = useState('');
+  const [learningNotesPending, setLearningNotesPending] = useState(false);
   const [failedReceipt, setFailedReceipt] = useState<{ id: string; outcome: AvatarActionOutcome } | null>(null);
   const [failedAction, setFailedAction] = useState<LessonAction['type'] | null>(null);
   const [draft, setDraft] = useState<MessageDraft>({ text: '' });
@@ -145,6 +146,7 @@ export function useLessonSession(level: LevelId) {
       const response = await accountFetch(`${endpoint}/${id.current}/${path}`, {
         method: 'POST', body, signal: AbortSignal.any([controller.signal, timeout]),
       });
+      const learningNotes = response.headers.get('X-Verba-Learning-Notes');
       if (action.type === 'lesson-turn' || action.type === 'whiteboard') {
         const next = await readJson<SessionView>(response);
         if (!controller.signal.aborted && !ended.current) {
@@ -159,7 +161,10 @@ export function useLessonSession(level: LevelId) {
           if (next.status !== 'ended') updateMessages(next);
         }
       }
-      if (!controller.signal.aborted && messageTurn) setDraft({ text: '' });
+      if (!controller.signal.aborted && !ended.current) {
+        if (learningNotes) setLearningNotesPending(learningNotes === 'pending');
+        if (messageTurn) setDraft({ text: '' });
+      }
     } catch (reason) {
       if (controller.signal.aborted || ended.current) return;
       if (reason instanceof LessonRequestError && reason.status === 409 && reason.currentView) {
@@ -312,6 +317,7 @@ export function useLessonSession(level: LevelId) {
     setChallengeVisible(false);
     setRoomExpired(false);
     setError('');
+    setLearningNotesPending(false);
     setEntryId(crypto.randomUUID());
   }
 
@@ -343,7 +349,12 @@ export function useLessonSession(level: LevelId) {
     id.current = null;
     if (!session) return;
     void accountFetch(`${endpoint}/${session}/end`, { method: 'POST', keepalive: true })
-      .then(readJson<Recap>).then(setRecap).catch(() => {});
+      .then(async (response) => {
+        const result = await readJson<Recap>(response);
+        const learningNotes = response.headers.get('X-Verba-Learning-Notes');
+        if (learningNotes) setLearningNotesPending(learningNotes === 'pending');
+        setRecap(result);
+      }).catch(() => {});
   }
 
   return {
@@ -359,7 +370,7 @@ export function useLessonSession(level: LevelId) {
       const clip = recordingRetry.current;
       if (clip) void transcribeRecording(clip.audio, clip.draftId);
     },
-    view, recap, messages: history.messages, pending, error, failedAction, submit, end, challenge, challengeVisible,
+    view, recap, messages: history.messages, pending, error, learningNotesPending, failedAction, submit, end, challenge, challengeVisible,
     failedReceipt, startChallenge, endChallenge, skipChallengeTurn, setWhiteboardOpen, reportAvatarAction, resumeLesson: () => lessonControl('resume'),
     roomExpired, restartLesson,
     showChallengeResults: () => { if (challenge?.status === 'complete') setChallengeVisible(true); },
