@@ -69,9 +69,8 @@ export function SignInPanel() {
   const account = useAccount();
   const location = useLocation();
   return <section className="account-page account-welcome">
-    <span className="account-eyebrow">YOUR KOREAN, ONE CONVERSATION AT A TIME</span>
     <h1>Pick up where<br />you left off.</h1>
-    <p>Sign in so Jiwon can remember your lessons, the phrases you’ve practised, and what to work on next.</p>
+    <p>Sign in so we can remember your progress, and what to work on next.</p>
     <button className="account-google" disabled={account.loading || !account.enabled} onClick={() => void account.signIn(location.pathname + location.search)}>
       <span className="account-google-mark" aria-hidden="true">G</span>Continue with Google
     </button>
