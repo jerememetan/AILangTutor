@@ -50,7 +50,7 @@ export type RealtimeRoom = {
 };
 
 export type RealtimeProvider = {
-  room(signal: AbortSignal): RealtimeRoom;
+  room(signal: AbortSignal, initialMode?: ToolMode): RealtimeRoom;
 };
 
 async function transcribe(socket: WebSocket, signal: AbortSignal, audio: Uint8Array, reviewOnly = false) {
@@ -189,8 +189,8 @@ export function createRealtimeProvider(env: NodeJS.ProcessEnv, connect = connect
   }
 
   return {
-    room(signal) {
-      let useTools = true;
+    room(signal, initialMode = 'native') {
+      let useTools = initialMode === 'native';
       let socket: WebSocket | undefined;
       let idleTimer: NodeJS.Timeout | undefined;
       let previous = Promise.resolve();

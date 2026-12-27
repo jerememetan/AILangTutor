@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { koreanTutorId, levelIds, maxPcmBytes, minPcmBytes, pcmAudioType } from '../../src/lesson/lesson-contract.ts';
 import type {
-  ChallengeTaskResult, ChallengeTurn, ChallengeView, ChatMessage, LevelId, Recap, SessionView, TutorReply,
+  ChallengeTaskResult, ChallengeTurn, ChallengeView, ChatMessage, LevelId, Recap, SessionView, ToolMode, TutorReply,
 } from '../../src/lesson/lesson-contract.ts';
 import { acknowledgeAvatarAction } from './agent/avatarTools.ts';
 import { createRoomTurn, emptyLessonRoom, roomSnapshot, setWhiteboardOpen } from './agent/whiteboardTools.ts';
@@ -45,6 +45,7 @@ type ChallengeSession = {
 };
 type Session = {
   persist?: () => Promise<boolean>;
+  savedMessageCount?: number;
   learningMemory?: string;
   id: string;
   owner: string;
@@ -66,6 +67,28 @@ type Session = {
   challenge?: ChallengeSession | null;
   challengeStart?: Promise<ChallengeSession>;
 };
+
+// Serverless snapshots contain data only: never sockets, promises, controllers, or PCM audio.
+type PackedView<T extends { messages: ChatMessage[] }> = Omit<T, 'messages'> & { messageCount: number };
+type PackedChallenge = Omit<ChallengeSession, 'pendingTurn' | 'turnResults'> & {
+  turnResults: [string, PackedView<OpenChallengeView>][];
+};
+export type LessonSnapshot = Omit<Session, 'persist' | 'room' | 'controller' | 'pendingTurn' | 'challengeStart' | 'challenge' | 'turnResults' | 'drafts' | 'audio'> & {
+  version: 1;
+  toolMode: ToolMode;
+  challenge?: PackedChallenge | null;
+  turnResults: [string, PackedView<SessionView>][];
+  drafts: [string, RecordingDraft][];
+  audio: [string, SpokenReply][];
+};
+function packView<T extends { messages: ChatMessage[] }>(view: T): PackedView<T> {
+  const { messages, ...rest } = view;
+  return { ...rest, messageCount: messages.length };
+}
+function unpackView<T extends { messages: ChatMessage[] }>(view: PackedView<T>, messages: ChatMessage[]): T {
+  const { messageCount, ...rest } = view;
+  return { ...rest, messages: messages.slice(0, messageCount) } as unknown as T;
+}
 
 const json = (data: unknown, status = 200, headers?: ConstructorParameters<typeof Headers>[0]) => {
   const responseHeaders = new Headers(headers);
@@ -405,18 +428,19 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
   function attachLearningFile(session: Session) {
     // Track an acknowledged prefix rather than taking only the most recent messages.
     // A prolonged provider outage must not silently discard earlier unsaved turns.
-    let savedMessageCount = session.messages.length;
+    session.savedMessageCount ??= session.messages.length;
     let pending: Promise<boolean> | undefined;
     session.persist = () => {
       if (pending) return pending;
+      const savedMessageCount = session.savedMessageCount!;
       const end = Math.min(session.messages.length, savedMessageCount + 8);
       if (end === savedMessageCount) return Promise.resolve(true);
       const context = structuredClone(memoryContext(session.level, session.plan, session.progress, session.messages.slice(savedMessageCount, end),
         session.challenge?.latest.status === 'complete' ? session.challenge.latest.results : undefined));
       pending = Promise.resolve().then(() => accounts!.files.update(session.owner, (previous) => session.room.remember(previous, context))).then((markdown) => {
         session.learningMemory = markdown;
-        savedMessageCount = end;
-        return savedMessageCount === session.messages.length;
+        session.savedMessageCount = end;
+        return end === session.messages.length;
       }).catch((error: unknown) => {
         // A notebook failure must not discard an already accepted reply or block the room.
         // Keep the previous file and retry the unsaved changes after the next accepted turn.
@@ -672,11 +696,49 @@ export function createLessonHandler(provider: RealtimeProvider | null, voice: Tu
       }
     });
   }
-  return async (request: Request): Promise<Response> => {
+  const requestHandler = async (request: Request): Promise<Response> => {
     try { return await handle(request); }
     catch {
       console.warn('[Verba] Unexpected lesson request failure.');
       return problem(503, 'The lesson request could not be completed. Try again.');
     }
   };
+  return Object.assign(requestHandler, {
+    // One active room per account in the cloud adapter; existing local multi-room behavior remains unchanged.
+    snapshot(owner: string): LessonSnapshot | null {
+      const session = [...sessions.values()].reverse().find((candidate) => candidate.owner === owner);
+      if (!session || session.ended) return null;
+      const { persist, room, controller, pendingTurn, challengeStart, challenge, turnResults, drafts, audio, ...data } = session;
+      if (pendingTurn || challengeStart || challenge?.pendingTurn) throw new Error('Cannot snapshot an in-flight lesson.');
+      let storedChallenge: PackedChallenge | null | undefined;
+      if (challenge) {
+        const { pendingTurn: _pending, turnResults: results, ...details } = challenge;
+        storedChallenge = { ...details, turnResults: [...results].map(([id, view]) => [id, packView(view)]) };
+      } else storedChallenge = challenge;
+      return structuredClone({ ...data, version: 1 as const, toolMode: room.toolMode, challenge: storedChallenge,
+        turnResults: [...turnResults].map(([id, view]) => [id, packView(view)] as [string, PackedView<SessionView>]), drafts: [...drafts],
+        audio: [...audio].map(([id, sound]) => [id, sound.reply] as [string, SpokenReply]) });
+    },
+    restore(snapshot: LessonSnapshot, owner: string) {
+      if (!provider || snapshot.version !== 1 || snapshot.owner !== owner || snapshot.ended) throw new Error('Invalid saved lesson.');
+      if (Date.now() - snapshot.lastActivity > idleMs) return;
+      const { version, toolMode, challenge, turnResults, drafts, audio, ...data } = structuredClone(snapshot);
+      const controller = new AbortController();
+      const room = provider.room(controller.signal, toolMode);
+      let restoredChallenge: ChallengeSession | null | undefined;
+      if (challenge) {
+        const { turnResults: results, ...details } = challenge;
+        restoredChallenge = { ...details, turnResults: new Map(results.map(([id, view]) => [id, unpackView<OpenChallengeView>(view, data.messages)])) };
+      } else restoredChallenge = challenge;
+      const session: Session = { ...data, controller, room, challenge: restoredChallenge,
+        turnResults: new Map(turnResults.map(([id, view]) => [id, unpackView<SessionView>(view, data.messages)])), drafts: new Map(drafts),
+        audio: new Map(audio.map(([id, reply]) => [id, { reply }])) };
+      if (accounts) attachLearningFile(session);
+      sessions.set(session.id, session);
+    },
+    dispose() {
+      for (const session of sessions.values()) session.controller.abort();
+      sessions.clear();
+    },
+  });
 }

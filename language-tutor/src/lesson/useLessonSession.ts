@@ -6,7 +6,7 @@ import type { AvatarActionOutcome, AvatarState } from './room-state';
 import { accountFetch } from '../account/client';
 
 const endpoint = '/api/lesson/sessions';
-const turnTimeoutMs = 50_000;
+const turnTimeoutMs = 100_000;
 const setupTimeoutMs = 90_000;
 type PendingTurn = { id: string; goal: GoalId | null } & (
   | { kind: 'speech'; transcript: string; draftId?: string }

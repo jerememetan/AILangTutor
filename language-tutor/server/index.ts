@@ -9,6 +9,7 @@ import { createLessonHandler, maxRequestBytes } from './lesson/handler.ts';
 import { createRealtimeProvider } from './lesson/inworldRealtime.ts';
 import { accountConfig, accountIdentity } from './accounts/supabase.ts';
 import { createLearningFiles } from './accounts/learningFiles.ts';
+import { createVercelApi } from '../api/verba.ts';
 
 const port = 8787;
 const clientRoot = fileURLToPath(new URL('../dist', import.meta.url));
@@ -16,7 +17,8 @@ const provider = createRealtimeProvider(process.env);
 const voice = createElevenLabsVoice(process.env);
 const config = accountConfig(process.env);
 const memoryDirectory = process.env.VERBA_MEMORY_DIR || fileURLToPath(new URL('../.data/learning', import.meta.url));
-const lesson = createLessonHandler(provider, voice, { accounts: config ? {
+const cloudBackend = process.env.VERBA_BACKEND === 'supabase';
+const lesson = cloudBackend ? createVercelApi(process.env) : createLessonHandler(provider, voice, { accounts: config ? {
   authenticate: accountIdentity(config), files: createLearningFiles(memoryDirectory),
 } : null });
 const contentTypes: Record<string, string> = {
@@ -97,4 +99,5 @@ server.listen(port, '127.0.0.1', () => {
   if (!provider) console.log('Set INWORLD_API_KEY in .env.lesson.local to start live lessons.');
   if (!voice) console.log('Set ELEVENLABS_API_KEY and ELEVENLABS_VOICE_ID in .env.lesson.local for Jiwon’s voice.');
   if (!config) console.log('Configure Supabase accounts in .env.lesson.local to enable Google sign-in and saved lessons.');
+  if (config) console.log(`Lesson and notebook storage: ${cloudBackend ? 'Supabase (Vercel-compatible beta mode)' : 'local'}.`);
 });

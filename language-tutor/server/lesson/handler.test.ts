@@ -10,6 +10,10 @@ import type { ChallengeScenario } from './challenge.ts';
 import { createElevenLabsVoice } from './elevenLabsVoice.ts';
 import type { TutorVoice } from './elevenLabsVoice.ts';
 import { createLessonHandler } from './handler.ts';
+import type { LessonSnapshot } from './handler.ts';
+import { createCloudLessonHandler, createSupabaseRoomStore } from './cloudRooms.ts';
+import type { CloudRoomStore } from './cloudRooms.ts';
+import { createVercelApi } from '../../api/verba.ts';
 import { createRealtimeProvider } from './inworldRealtime.ts';
 import type { RealtimeProvider, RealtimeRoom } from './inworldRealtime.ts';
 import { readLessonPlan } from './lessonPlan.ts';
@@ -170,6 +174,169 @@ test('signed-in learners read their own Markdown and Jiwon reads and updates it 
   const foreign = await handler(signed(new Request('http://localhost/api/account/learning'), bob));
   assert.equal((await foreign.json()).markdown, '');
   assert.equal((await handler(signed(new Request(`${base}/${session.sessionId}/end`, { method: 'POST' }), bob))).status, 404);
+});
+
+test('cloud requests restore the active agenda, transcript drafts, audio, and idempotency across cold starts', async () => {
+  const alice = randomUUID(), bob = randomUUID();
+  const snapshots = new Map<string, LessonSnapshot>(), leases = new Map<string, string>(), notes = new Map<string, string>();
+  const roomStore: CloudRoomStore = {
+    async acquire(owner, lease) {
+      if (leases.has(owner)) return { acquired: false };
+      leases.set(owner, lease);
+      const state = snapshots.get(owner);
+      return { acquired: true, state: state ? JSON.parse(JSON.stringify(state)) : null };
+    },
+    async read(owner) { return snapshots.get(owner) ?? null; },
+    async finish(owner, lease, state) {
+      if (leases.get(owner) !== lease) return false;
+      if (state) snapshots.set(owner, JSON.parse(JSON.stringify(state)));
+      else snapshots.delete(owner);
+      leases.delete(owner);
+      return true;
+    },
+    async release(owner, lease) { if (leases.get(owner) === lease) leases.delete(owner); },
+  };
+  let evaluations = 0, plans = 0, saveFails = true;
+  const restoredModes: unknown[] = [], controllers: AbortSignal[] = [];
+  const provider: RealtimeProvider = { room(signal, mode) {
+    restoredModes.push(mode); controllers.push(signal);
+    return { ...lessonRoom, toolMode: 'restricted', async plan(level) { plans++; return lessonRoom.plan(level); },
+      async evaluate(audio, context) { evaluations++; return lessonRoom.evaluate(audio, context); } };
+  } };
+  const options = {
+    authenticate: async (request: Request) => request.headers.get('authorization')?.replace('Bearer ', '') ?? null,
+    allowUser: (id: string) => [alice, bob].includes(id), rooms: roomStore,
+    files: { read: async (id: string) => notes.get(id) ?? '', async update(id: string, edit: (text: string) => Promise<string>) {
+      if (saveFails) throw new Error('temporary cloud storage outage');
+      const next = await edit(notes.get(id) ?? ''); notes.set(id, next); return next;
+    } },
+  };
+  // Construct an entirely new handler for every request, like independent function instances.
+  function request(input: Request, id = alice) {
+    const headers = new Headers(input.headers); headers.set('Authorization', 'Bearer ' + id);
+    return createCloudLessonHandler(provider, fixtureVoice, options)(new Request(input, { headers }));
+  }
+  const entryId = randomUUID();
+  const opened = await request(entryRequest('beginner', entryId));
+  assert.equal(opened.status, 201);
+  const session = { cookie: '', ...await opened.json() as OpenLesson };
+  assert.equal(plans, 1);
+  assert.equal((await request(entryRequest('beginner', entryId))).status, 200);
+  assert.equal(plans, 1);
+  assert.equal((await request(new Request('http://localhost' + session.view.audioPath), bob)).status, 404);
+  const audio = await request(new Request('http://localhost' + session.view.audioPath));
+  assert.deepEqual(new Uint8Array(await audio.arrayBuffer()), new Uint8Array([1, 2, 3, 4]));
+
+  const draftId = randomUUID(), draft = new FormData();
+  draft.set('draftId', draftId); draft.set('goalId', 'goal-1'); draft.set('audio', transcriptAudio(clips.greeting));
+  const draftResponse = await request(new Request(`${base}/${session.sessionId}/transcriptions`, { method: 'POST', body: draft }));
+  assert.equal(draftResponse.status, 200);
+  const transcript = (await draftResponse.json()).transcript;
+  assert.equal(transcript, clips.greeting);
+  const turnId = randomUUID();
+  function confirmed(id = turnId) {
+    const body = new FormData(); body.set('kind', 'speech'); body.set('goalId', 'goal-1'); body.set('turnId', id);
+    body.set('draftId', draftId); body.set('transcript', transcript);
+    return new Request(`${base}/${session.sessionId}/turns`, { method: 'POST', body });
+  }
+  const accepted = await request(confirmed());
+  assert.equal(accepted.status, 200);
+  assert.equal(accepted.headers.get('X-Verba-Learning-Notes'), 'pending');
+  assert.equal((await accepted.json()).activeGoal, 'goal-2');
+  assert.equal(evaluations, 1);
+  assert.equal(snapshots.get(alice)?.savedMessageCount, 1);
+  saveFails = false;
+  const retry = await request(confirmed());
+  assert.equal(retry.status, 200);
+  assert.equal(retry.headers.get('X-Verba-Learning-Notes'), 'saved');
+  assert.equal(evaluations, 1);
+  assert.match(notes.get(alice)!, /greeting/i);
+  assert.ok(restoredModes.includes('restricted'));
+  assert.ok(controllers.every((signal) => signal.aborted));
+  assert.equal((await request(confirmed(randomUUID()), bob)).status, 404);
+  leases.set(alice, randomUUID());
+  assert.equal((await request(confirmed())).status, 409);
+  leases.delete(alice);
+  assert.equal((await request(new Request(`${base}/${session.sessionId}/end`, { method: 'POST' }))).status, 200);
+  assert.equal(snapshots.has(alice), false);
+  assert.equal((await request(confirmed())).status, 404);
+});
+
+test('Vercel exposes only public Auth configuration and fails closed without an invited-user list', async () => {
+  const api = createVercelApi({ SUPABASE_URL: 'https://project.supabase.co', SUPABASE_PUBLISHABLE_KEY: 'publishable', SUPABASE_SECRET_KEY: 'sb_secret_private' });
+  const config = await api(new Request('https://verba.test/api/verba?route=account/config'));
+  assert.deepEqual(await config.json(), { enabled: true, url: 'https://project.supabase.co', publishableKey: 'publishable' });
+  const lesson = await api(new Request('https://verba.test/api/verba?route=lesson/sessions', { method: 'POST', body: '{}' }));
+  assert.equal(lesson.status, 503);
+  assert.equal((await api(new Request('https://verba.test/api/verba?route=../secret'))).status, 404);
+});
+
+test('a serialized lesson preserves challenge progress and avatar and whiteboard state across restoration', async () => {
+  const owner = randomUUID();
+  const accounts = { authenticate: async () => owner, files: { read: async () => '', update: async (_id: string, edit: (text: string) => Promise<string>) => edit('') } };
+  const provider = fixtureProvider(() => ({ async evaluate(audio, context, tools) {
+    const transcript = typeof audio === 'string' ? audio : new TextDecoder().decode(audio).replace(/\0+$/, '').trim();
+    if (transcript === 'Show the board') {
+      tools?.execute('write_whiteboard', JSON.stringify({ markdown: '# Notes\nLearning Hangul', modelsActiveGoal: false }));
+      tools?.execute('play_avatar_action', JSON.stringify({ action: 'wave' }));
+      return { transcript, result: { verdict: 'discussion', evidence: null, english: 'Here are the notes.', korean: null, gaveExample: false } };
+    }
+    return lessonRoom.evaluate(audio, context, tools);
+  } }));
+  let handler = createLessonHandler(provider, fixtureVoice, { accounts });
+  const session = { cookie: '', ...await (await handler(entryRequest('beginner'))).json() as OpenLesson };
+  const reset = () => {
+    const state = JSON.parse(JSON.stringify(handler.snapshot(owner))) as LessonSnapshot;
+    handler.dispose(); handler = createLessonHandler(provider, fixtureVoice, { accounts });
+    handler.restore(state, owner);
+  };
+  const board = await (await handler(turn(session, 'goal-1', 'Show the board'))).json() as SessionView;
+  assert.equal(board.roomState.whiteboard.notes?.markdown, '# Notes\nLearning Hangul');
+  assert.ok(board.roomState.avatar?.action.id);
+  reset();
+  const acknowledgement = await handler(new Request(`${base}/${session.sessionId}/avatar/action`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: board.roomState.avatar!.action.id, outcome: 'completed' }),
+  }));
+  assert.equal(acknowledgement.status, 200);
+  reset();
+  const first = await (await handler(turn(session, 'goal-1', clips.greeting))).json() as SessionView;
+  assert.equal(first.activeGoal, 'goal-2');
+  assert.equal(first.roomState.whiteboard.notes?.markdown, '# Notes\nLearning Hangul');
+  reset();
+  const second = await (await handler(turn(session, 'goal-2', clips.name))).json() as SessionView;
+  assert.equal(second.activeGoal, null);
+  reset();
+  assert.equal((await handler(new Request(`${base}/${session.sessionId}/challenge/start`, { method: 'POST' }))).status, 200);
+  reset();
+  function challenge(turnNumber: string, answer: string, turnId = randomUUID()) {
+    const body = new FormData(); body.set('turnId', turnId); body.set('turn', turnNumber); body.set('audio', transcriptAudio(answer));
+    return new Request(`${base}/${session.sessionId}/challenge/turns`, { method: 'POST', body });
+  }
+  const id = randomUUID();
+  const challengeFirst = await (await handler(challenge('1', clips.greeting, id))).json();
+  assert.equal(challengeFirst.turn, 2);
+  reset();
+  assert.equal((await (await handler(challenge('1', clips.greeting, id))).json()).turn, 2);
+  const complete = await (await handler(challenge('2', clips.name))).json();
+  assert.equal(complete.status, 'complete');
+  assert.equal(complete.results.length, 2);
+  handler.dispose();
+});
+
+test('cloud room store uses the private RPCs and carries a lease token when committing', async () => {
+  const calls: { name: string; body: unknown }[] = [], owner = randomUUID(), lease = randomUUID();
+  const store = createSupabaseRoomStore({ url: 'https://project.supabase.co', publishableKey: 'publishable' }, 'sb_secret_test', async (url, init) => {
+    assert.equal(new Headers(init?.headers).get('apikey'), 'sb_secret_test');
+    const name = new URL(String(url)).pathname.split('/').pop()!;
+    calls.push({ name, body: JSON.parse(String(init?.body)) });
+    return Response.json(name === 'verba_acquire_room' ? { acquired: true, state: null } : name === 'verba_finish_room' ? true : null);
+  });
+  assert.deepEqual(await store.acquire(owner, lease), { acquired: true, state: null });
+  assert.equal(await store.finish(owner, lease, null), true);
+  assert.deepEqual(calls, [
+    { name: 'verba_acquire_room', body: { p_owner: owner, p_lease: lease } },
+    { name: 'verba_finish_room', body: { p_owner: owner, p_lease: lease, p_state: null } },
+  ]);
 });
 
 test('authentication outages and notebook read failures have distinct errors', async () => {
