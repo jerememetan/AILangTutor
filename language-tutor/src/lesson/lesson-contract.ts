@@ -1,4 +1,4 @@
-import type { RoomState } from './room-state';
+import type { RoomState } from './room-state.ts';
 
 export const koreanTutorId = 'vita';
 export const levelIds = ['beginner', 'basic', 'comfortable'] as const;
